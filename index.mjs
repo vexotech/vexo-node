@@ -1,6 +1,6 @@
 // The source of the package: ES module, Web APIs only, so it runs on Node.js, Deno, Bun, Cloudflare Workers, and
 // Vercel Edge. index.js is its CommonJS build (npm run build).
-const VERSION = '0.1.0' // the package.json version; a test keeps them equal
+const VERSION = '0.1.1' // the package.json version; a test keeps them equal
 const DEFAULT_HOST = 'https://api.vexo.co'
 // The server rejects a batch of more than 500 messages or a body over 5 MB.
 const MAX_BATCH_SIZE = 500

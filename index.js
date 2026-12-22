@@ -224,8 +224,9 @@ class Vexo {
   }
 
   // Sends one request and reads its body, both within `timeout` ms and aborted at the shutdown deadline. A 2xx whose
-  // body breaks off throws, so the batch is sent again: its lists of dropped and failed messages are lost, and the API
-  // ignores a message ID it already stored. Any other status stands, with an empty body.
+  // body breaks off throws and counts as a network error, because its lists of dropped and failed messages are lost: it
+  // is retried, or reported once the retries run out, though the API took it. A resent capture is stored once (SPEC
+  // A18), and a resent identify merges the same traits again. Any other status stands, with an empty body.
   async post (body) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(new Error('vexo: request timed out')), this.timeout)

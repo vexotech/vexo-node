@@ -125,6 +125,7 @@ test('reports a 4xx whose body breaks off with its status, once', async (t) => {
   assert.equal(errors.length, 1)
   assert.equal(errors[0].status, 400)
   assert.equal(errors[0].batch.length, 1)
+  assert.equal(errors[0].message, 'vexo: batch rejected with HTTP 400: ')
 })
 
 test('times out a response body that stalls and sends the batch again', { timeout: 10000 }, async (t) => {

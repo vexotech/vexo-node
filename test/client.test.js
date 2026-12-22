@@ -207,11 +207,13 @@ test('rejects messages without a distinctId and after shutdown', async (t) => {
   vexo.identify({ traits: { plan: 'pro' } })
   await vexo.shutdown()
   vexo.capture({ distinctId: 'u', event: 'late' })
+  vexo.capture({ event: 'late_and_invalid' })
 
   assert.equal(api.requests.length, 0)
   assert.deepEqual(errors.map((e) => e.message), [
     'vexo: capture needs a distinctId and an event',
     'vexo: identify needs a distinctId',
+    'vexo: the client is shut down; message dropped',
     'vexo: the client is shut down; message dropped'
   ])
 })
@@ -289,19 +291,23 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
   const noStringForm = new Error()
   noStringForm.message = query
   vexo.capture({ distinctId: 'u', get event () { throw noStringForm } })
+  vexo.capture({ distinctId: 'u', get event () { throw new Error() } })
+  vexo.capture({ distinctId: 'u', event: 'throwing_to_json', properties: { toJSON () { throw new Error('no JSON') } } })
   vexo.capture({ distinctId: 'u', event: 'nan_time', timestamp: NaN })
   vexo.capture({ distinctId: 'u', event: 'invalid_date', timestamp: new Date('not a date') })
   vexo.capture({ distinctId: 'u', event: 'ok' })
   await vexo.shutdown()
 
   assert.deepEqual(api.requests[0].body.batch.map((m) => m.event), ['ok'])
-  assert.equal(errors.length, 9)
-  for (const error of errors) {
-    assert.ok(error instanceof Error)
-    assert.match(error.message, /^vexo: message dropped, it can't be converted to JSON: \S/)
-  }
-  assert.equal(errors[5].message, "vexo: message dropped, it can't be converted to JSON: not an Error")
-  assert.equal(errors[6].message, "vexo: message dropped, it can't be converted to JSON: a value with no string form was thrown")
+  const read = "vexo: message dropped, it can't be read or converted: "
+  const json = "vexo: message dropped, it can't be sent as JSON: "
+  assert.equal(errors.length, 11)
+  errors.slice(0, 8).forEach((error) => assert.ok(error.message.startsWith(read) && error.message.length > read.length))
+  errors.slice(8).forEach((error) => assert.ok(error.message.startsWith(json) && error.message.length > json.length))
+  assert.equal(errors[5].message, read + 'not an Error')
+  assert.equal(errors[6].message, read + 'a value with no string form was thrown')
+  assert.equal(errors[7].message, read + 'Error')
+  assert.equal(errors[8].message, json + 'no JSON')
 })
 
 test('splits batches so each request body stays under 5 MB', async (t) => {

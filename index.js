@@ -122,11 +122,16 @@ class Vexo {
     try {
       entry.message = build()
       entry.message.messageId = entry.message.messageId ? String(entry.message.messageId) : randomUUID()
-      entry.json = JSON.stringify(entry.message, finiteNumbers)
     } catch (error) {
       this.onError(error instanceof InvalidMessage
         ? error
-        : new Error(`vexo: message dropped, it can't be converted to JSON: ${thrownReason(error)}`))
+        : new Error(`vexo: message dropped, it can't be read or converted: ${thrownReason(error)}`))
+      return
+    }
+    try {
+      entry.json = JSON.stringify(entry.message, finiteNumbers)
+    } catch (error) {
+      this.onError(new Error(`vexo: message dropped, it can't be sent as JSON: ${thrownReason(error)}`))
       return
     }
     entry.bytes = encoder.encode(entry.json).length
@@ -307,11 +312,11 @@ function finiteNumbers (key, value) {
   return value
 }
 
-// The text of what a getter, toString(), or JSON.stringify threw, which can be anything, even a value with no string
-// form.
+// The text of what a getter, toString(), toJSON(), or JSON.stringify threw, which can be anything, even a value with
+// no string form.
 function thrownReason (error) {
   try {
-    return String(error?.message ?? error)
+    return String(error?.message || error)
   } catch {
     return 'a value with no string form was thrown'
   }

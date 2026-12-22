@@ -9,7 +9,7 @@ export interface VexoOptions {
   maxRetries?: number
   /** Messages kept in memory before new ones are dropped. Default: 10000 */
   maxQueueSize?: number
-  /** Request timeout in milliseconds. Default: 10000 */
+  /** Request timeout in milliseconds, including reading the response. Default: 10000 */
   timeout?: number
   /** How long shutdown() keeps sending, in milliseconds; what is still queued then is dropped. Default: 10000 */
   shutdownTimeout?: number

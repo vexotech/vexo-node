@@ -3,7 +3,7 @@
 
 // The source of the package: ES module, Web APIs only, so it runs on Node.js, Deno, Bun, Cloudflare Workers, and
 // Vercel Edge. index.js is its CommonJS build (npm run build).
-const VERSION = '0.1.1' // the package.json version; a test keeps them equal
+const VERSION = '0.1.2' // the package.json version; a test keeps them equal
 const DEFAULT_HOST = 'https://api.vexo.co'
 // The server rejects a batch of more than 500 messages or a body over 5 MB.
 const MAX_BATCH_SIZE = 500
@@ -196,7 +196,7 @@ class Vexo {
       }
       if (response.ok) {
         this.circuitOpen = false
-        const result = responseData(await response.text().catch(() => ''))
+        const result = responseData(response.text)
         this.report(batch, result.dropped, 'the server dropped')
         const failed = (result.failed || []).map(({ index }) => batch[index]).filter(Boolean)
         if (failed.length === 0) {
@@ -215,7 +215,7 @@ class Vexo {
         if (retryable) {
           this.circuitOpen = true
         }
-        const error = new Error(`vexo: batch rejected with HTTP ${response.status}: ${await response.text()}`)
+        const error = new Error(`vexo: batch rejected with HTTP ${response.status}: ${response.text}`)
         error.status = response.status
         throw error
       }
@@ -223,17 +223,29 @@ class Vexo {
     }
   }
 
+  // Sends one request and reads its body, both within `timeout` ms and aborted at the shutdown deadline. A 2xx whose
+  // body breaks off throws, so the batch is sent again: its lists of dropped and failed messages are lost, and the API
+  // ignores a message ID it already stored. Any other status stands, with an empty body.
   async post (body) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(new Error('vexo: request timed out')), this.timeout)
     this.inflight.add(controller)
     try {
-      return await fetch(`${this.host}/v1/batch`, {
+      const response = await fetch(`${this.host}/v1/batch`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Api-Key': this.apiKey, 'User-Agent': `vexo-node/${VERSION}` },
         body,
         signal: controller.signal
       })
+      let text = ''
+      try {
+        text = await response.text()
+      } catch (error) {
+        if (response.ok) {
+          throw error
+        }
+      }
+      return { ok: response.ok, status: response.status, headers: response.headers, text }
     } finally {
       clearTimeout(timer)
       this.inflight.delete(controller)

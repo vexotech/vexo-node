@@ -69,7 +69,7 @@ class Vexo {
         event: String(event),
         properties: properties || {},
         timestamp: epochMillis(timestamp),
-        messageId: messageId ? String(messageId) : randomUUID()
+        messageId
       }
     })
   }
@@ -81,7 +81,7 @@ class Vexo {
       if (!distinctId) {
         throw new InvalidMessage('vexo: identify needs a distinctId')
       }
-      return { type: 'identify', distinctId: String(distinctId), traits: traits || {}, messageId: randomUUID() }
+      return { type: 'identify', distinctId: String(distinctId), traits: traits || {} }
     })
   }
 
@@ -121,13 +121,12 @@ class Vexo {
     const entry = {}
     try {
       entry.message = build()
+      entry.message.messageId = entry.message.messageId ? String(entry.message.messageId) : randomUUID()
       entry.json = JSON.stringify(entry.message, finiteNumbers)
     } catch (error) {
-      // Your getters and toString() can throw anything, so only an Error's message is read.
-      const reason = error instanceof Error ? error.message : `a ${typeof error} was thrown`
       this.onError(error instanceof InvalidMessage
         ? error
-        : new Error(`vexo: message dropped, it can't be sent as JSON: ${reason}`))
+        : new Error(`vexo: message dropped, it can't be converted to JSON: ${thrownReason(error)}`))
       return
     }
     entry.bytes = encoder.encode(entry.json).length
@@ -306,6 +305,16 @@ function finiteNumbers (key, value) {
     throw new TypeError(`${key} is ${value}, which JSON can't represent`)
   }
   return value
+}
+
+// The text of what a getter, toString(), or JSON.stringify threw, which can be anything, even a value with no string
+// form.
+function thrownReason (error) {
+  try {
+    return String(error?.message ?? error)
+  } catch {
+    return 'a value with no string form was thrown'
+  }
 }
 
 // Integer epoch milliseconds for a Date, a number, or the default (now); an ISO 8601 string is sent as is.

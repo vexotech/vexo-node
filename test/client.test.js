@@ -286,17 +286,22 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
   vexo.identify({ distinctId: { toString () { throw new Error('no toString') } } })
   vexo.capture({ get distinctId () { throw new Error('getter') }, event: 'throwing_getter' })
   vexo.capture({ distinctId: 'u', get event () { throw 'not an Error' } }) // eslint-disable-line no-throw-literal
+  const noStringForm = new Error()
+  noStringForm.message = query
+  vexo.capture({ distinctId: 'u', get event () { throw noStringForm } })
+  vexo.capture({ distinctId: 'u', event: 'nan_time', timestamp: NaN })
+  vexo.capture({ distinctId: 'u', event: 'invalid_date', timestamp: new Date('not a date') })
   vexo.capture({ distinctId: 'u', event: 'ok' })
   await vexo.shutdown()
 
   assert.deepEqual(api.requests[0].body.batch.map((m) => m.event), ['ok'])
-  assert.equal(errors.length, 6)
+  assert.equal(errors.length, 9)
   for (const error of errors) {
     assert.ok(error instanceof Error)
-    assert.match(error.message, /^vexo: message dropped/)
+    assert.match(error.message, /^vexo: message dropped, it can't be converted to JSON: \S/)
   }
-  assert.equal(errors[0].message, "vexo: message dropped, it can't be sent as JSON: Cannot convert object to primitive value")
-  assert.equal(errors[5].message, "vexo: message dropped, it can't be sent as JSON: a string was thrown")
+  assert.equal(errors[5].message, "vexo: message dropped, it can't be converted to JSON: not an Error")
+  assert.equal(errors[6].message, "vexo: message dropped, it can't be converted to JSON: a value with no string form was thrown")
 })
 
 test('splits batches so each request body stays under 5 MB', async (t) => {

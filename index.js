@@ -196,7 +196,7 @@ class Vexo {
       }
       if (response.ok) {
         this.circuitOpen = false
-        const result = await responseData(response)
+        const result = responseData(await response.text().catch(() => ''))
         this.report(batch, result.dropped, 'the server dropped')
         const failed = (result.failed || []).map(({ index }) => batch[index]).filter(Boolean)
         if (failed.length === 0) {
@@ -351,9 +351,9 @@ function epochMillis (timestamp) {
 }
 
 // The envelope's data. A 2xx whose body isn't the envelope still means the API accepted the batch (SPEC W6).
-async function responseData (response) {
+function responseData (text) {
   try {
-    const data = (await response.json())?.data
+    const data = JSON.parse(text)?.data
     return data && typeof data === 'object' ? data : {}
   } catch {
     return {}

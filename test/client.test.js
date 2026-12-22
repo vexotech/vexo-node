@@ -305,11 +305,11 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
   vexo.capture({ distinctId: 'u', event: 'other_realm', properties: { at: vm.runInNewContext('new Date(NaN)') } })
   vexo.capture({ distinctId: 'u', event: 'invalid_library_date', properties: { at: { toJSON () { return null } } } })
   vexo.capture({ distinctId: 'u', event: 'boxed_nan', properties: { n: new Number(NaN) } }) // eslint-disable-line no-new-wrappers
-  vexo.capture({ distinctId: 'u', event: 'ok', properties: { at: new Date(0), none: null, boxed: new Number(1.5) } }) // eslint-disable-line no-new-wrappers
+  vexo.capture({ distinctId: 'u', event: 'ok', properties: { at: new Date(0), none: null, boxed: new Number(1.5), claims: { [Symbol.toStringTag]: 'Number', a: 1 } } }) // eslint-disable-line no-new-wrappers
   await vexo.shutdown()
 
   assert.deepEqual(api.requests[0].body.batch.map((m) => m.event), ['ok'])
-  assert.deepEqual(api.requests[0].body.batch[0].properties, { at: '1970-01-01T00:00:00.000Z', none: null, boxed: 1.5 })
+  assert.deepEqual(api.requests[0].body.batch[0].properties, { at: '1970-01-01T00:00:00.000Z', none: null, boxed: 1.5, claims: { a: 1 } })
   const read = "vexo: message dropped, it can't be read or converted: "
   const json = "vexo: message dropped, it can't be sent as JSON: "
   assert.deepEqual(errors.map((e) => e.message), [

@@ -301,11 +301,11 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
   vexo.capture({ distinctId: 'u', get event () { throw null } }) // eslint-disable-line no-throw-literal
   vexo.capture({ distinctId: 'u', event: 'invalid_date_property', properties: { at: new Date('not a date') } })
   vexo.identify({ distinctId: 'u', traits: { dates: [new Date(0), new Date(NaN)] } })
-  vexo.capture({ distinctId: 'u', event: 'ok', properties: { at: new Date(0) } })
+  vexo.capture({ distinctId: 'u', event: 'ok', properties: { at: new Date(0), none: null } })
   await vexo.shutdown()
 
   assert.deepEqual(api.requests[0].body.batch.map((m) => m.event), ['ok'])
-  assert.equal(api.requests[0].body.batch[0].properties.at, '1970-01-01T00:00:00.000Z')
+  assert.deepEqual(api.requests[0].body.batch[0].properties, { at: '1970-01-01T00:00:00.000Z', none: null })
   const read = "vexo: message dropped, it can't be read or converted: "
   const json = "vexo: message dropped, it can't be sent as JSON: "
   assert.deepEqual(errors.map((e) => e.message), [

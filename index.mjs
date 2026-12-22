@@ -203,7 +203,8 @@ export class Vexo {
           this.report(batch, result.failed, 'the server could not store')
           return
         }
-        batch = failed
+        // In place, so that a batch that fails later is reported with only the messages still unsent.
+        batch.splice(0, batch.length, ...failed)
         await this.wait(backoff(attempt))
         continue
       }
@@ -240,7 +241,10 @@ export class Vexo {
         text = await response.text()
       } catch (error) {
         if (response.ok) {
-          throw error
+          // A timeout or the shutdown deadline keeps its own message.
+          throw controller.signal.aborted
+            ? error
+            : new Error(`vexo: batch sent, but its HTTP ${response.status} response broke off: ${error.message}`, { cause: error })
         }
       }
       return { ok: response.ok, status: response.status, headers: response.headers, text }

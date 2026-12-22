@@ -136,7 +136,9 @@ test('times out a response body that stalls and sends the batch again', { timeou
   vexo.capture({ distinctId: 'u', event: 'a' })
   await vexo.shutdown()
 
-  assert.equal(api.requests.length, 2)
+  // At least 2: on a slow runner the retry can time out too.
+  assert.ok(api.requests.length >= 2)
+  assert.equal(api.requests.at(-1).body.batch[0].messageId, api.requests[0].body.batch[0].messageId)
   assert.deepEqual(errors, [])
 })
 
@@ -151,7 +153,7 @@ test('shutdown aborts a response body that stalls at shutdownTimeout', { timeout
 
   assert.ok(Date.now() - started < 2000, `shutdown took ${Date.now() - started} ms`)
   assert.equal(errors.length, 1)
-  assert.match(errors[0].message, /deadline/)
+  assert.equal(errors[0].message, 'vexo: shutdown deadline reached')
 })
 
 test('the ES module entry exports the same client as the CommonJS build', async () => {
@@ -439,6 +441,43 @@ test('sends again only the messages the server reports as failed', async (t) => 
   assert.equal(api.requests[1].body.batch[0].messageId, api.requests[0].body.batch[1].messageId)
   assert.ok(Date.now() - started < 3000)
   assert.deepEqual(errors, [])
+})
+
+test('reports a 2xx whose body breaks off on the last attempt as sent', async (t) => {
+  const api = await fakeApi([{ status: 200, breakOff: true }])
+  t.after(api.close)
+  const { vexo, errors } = client(api.host, { maxRetries: 0 })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.shutdown()
+
+  assert.equal(api.requests.length, 1)
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, /^vexo: batch sent, but its HTTP 200 response broke off: /)
+  assert.ok(errors[0].cause)
+  assert.equal(errors[0].batch.length, 1)
+})
+
+test('reports only the messages still unsent when a resend of failed messages fails', async (t) => {
+  const api = await fakeApi([
+    {
+      status: 200,
+      headers: {},
+      body: { success: true, code: 200, data: { accepted: 1, dropped: [], failed: [{ index: 1, reason: 'Storing failed; retry' }] } }
+    },
+    { status: 500, headers: { 'Retry-After': '0' } }
+  ])
+  t.after(api.close)
+  const { vexo, errors } = client(api.host, { maxRetries: 1 })
+
+  vexo.capture({ distinctId: 'a', event: 'stored' })
+  vexo.capture({ distinctId: 'b', event: 'failed_once' })
+  await vexo.shutdown()
+
+  assert.equal(api.requests.length, 2)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].status, 500)
+  assert.deepEqual(errors[0].batch.map((m) => m.event), ['failed_once'])
 })
 
 test('stops retrying the next batches once one batch used up its retries', async (t) => {

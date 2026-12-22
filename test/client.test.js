@@ -234,6 +234,7 @@ test('does not retry a 4xx and reports it', async (t) => {
   assert.equal(errors.length, 1)
   assert.equal(errors[0].status, 401)
   assert.equal(errors[0].batch.length, 1)
+  assert.match(errors[0].message, /^vexo: batch rejected with HTTP 401: .*Permission denied/)
 })
 
 test('gives up after maxRetries', async (t) => {

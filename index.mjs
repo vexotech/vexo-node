@@ -125,7 +125,7 @@ export class Vexo {
       return
     }
     try {
-      entry.json = JSON.stringify(entry.message, finiteNumbers)
+      entry.json = JSON.stringify(entry.message, noSilentNull)
     } catch (error) {
       this.onError(new Error(`vexo: message dropped, it can't be sent as JSON: ${thrownReason(error)}`))
       return
@@ -300,12 +300,13 @@ function randomUUID () {
 }
 
 // JSON.stringify writes NaN, Infinity, and an invalid Date as null, which would change the caller's data silently, so
-// the message is dropped instead, as the other Vexo SDKs do (SPEC.md M8). this[key] is the value before toJSON().
-function finiteNumbers (key, value) {
+// the message is dropped instead, as the other Vexo SDKs do (SPEC.md M8). An invalid Date's toJSON() has already
+// returned null, so only then is this[key], the value before toJSON(), read again.
+function noSilentNull (key, value) {
   if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new TypeError(`${key} is ${value}, which JSON can't represent`)
   }
-  if (this[key] instanceof Date && Number.isNaN(this[key].getTime())) {
+  if (value === null && this[key] instanceof Date && Number.isNaN(this[key].getTime())) {
     throw new TypeError(`${key} is an invalid Date, which JSON can't represent`)
   }
   return value

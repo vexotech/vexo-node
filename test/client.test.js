@@ -298,6 +298,7 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
   const { proxy: revoked, revoke } = Proxy.revocable({}, {})
   revoke()
   vexo.capture({ distinctId: 'u', get event () { throw revoked } })
+  vexo.capture({ distinctId: 'u', get event () { throw null } }) // eslint-disable-line no-throw-literal
   vexo.capture({ distinctId: 'u', event: 'invalid_date_property', properties: { at: new Date('not a date') } })
   vexo.identify({ distinctId: 'u', traits: { dates: [new Date(0), new Date(NaN)] } })
   vexo.capture({ distinctId: 'u', event: 'ok', properties: { at: new Date(0) } })
@@ -320,6 +321,7 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
     json + "timestamp is NaN, which JSON can't represent",
     json + "timestamp is NaN, which JSON can't represent",
     read + 'a value with no string form was thrown',
+    read + 'null',
     json + "at is an invalid Date, which JSON can't represent",
     json + "1 is an invalid Date, which JSON can't represent"
   ])

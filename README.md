@@ -37,7 +37,7 @@ process.on('SIGTERM', async () => {
 })
 ```
 
-`capture()` and `identify()` only queue the message, so they never block a request. A script that ends without calling `shutdown()` still shuts the client down when its event loop empties, but a server that exits on a signal must call `await vexo.shutdown()` first. `shutdown()` gives up after `shutdownTimeout` milliseconds and reports what was still queued to `onError`.
+`capture()` and `identify()` only queue the message, so they never block a request. A script that ends without calling `shutdown()` still shuts the client down when its event loop empties, but a server that exits on a signal must call `await vexo.shutdown()` first. The exit hook also doesn't run after `process.exit()` or in a worker thread that `worker.terminate()` stops, which is how a pool such as Piscina ends an idle thread: in a worker pool, call `await vexo.flush()` at the end of each task. `shutdown()` gives up after `shutdownTimeout` milliseconds and reports what was still queued to `onError`.
 
 Copy your app's API key from the app's [settings](https://docs.vexo.co/settings/app-settings/app-general-information) in the Vexo dashboard. It's the same key your app SDK uses, so it isn't a secret; see [Security](https://docs.vexo.co/server-side/capture#security).
 
@@ -151,7 +151,7 @@ Stops the interval timer and sends everything queued, for up to `shutdownTimeout
 The client never throws from `capture()` or `identify()`. Failures go to `onError`:
 
 - A `Date` in properties or traits is sent as an ISO 8601 string in UTC, such as `2026-11-07T12:00:00.000Z`, the form every Vexo SDK uses. A string with a lone UTF-16 surrogate is sent with the surrogate escaped, not dropped.
-- A message that `JSON.stringify` can't serialize (for example, one with a `BigInt` property), one with a `NaN` or `Infinity` value (which `JSON.stringify` would turn into `null`), or one over 5 MB is dropped when you queue it; the rest of the queue is unaffected.
+- A message is dropped when you queue it, and reported, if `JSON.stringify` can't serialize it (for example, it has a `BigInt` property), if it's over 5 MB, or if a value in its `properties` or `traits` is `NaN` or `Infinity` or has a `toJSON()` that returns `null`, such as an invalid `Date` or an invalid dayjs, moment, or Luxon date (`JSON.stringify` would write these as `null`). The same happens to a message whose `timestamp` is `NaN` or an invalid `Date`, to one with a `distinctId`, `event`, or `messageId` that `String()` can't convert (for example, an object with a `null` prototype, which `querystring.parse()` and Express 5's `req.query` return), and to one with a getter or `toJSON()` that throws. The rest of the queue is unaffected. `undefined`, a function, or a symbol in an array, and a boxed `new Number(NaN)`, are still sent as `null`, as `JSON.stringify` writes them.
 - A batch that still fails after the retries, or that the API rejects with a `4xx`, arrives as an error with `status` and `batch` (the messages it held). After that, the next batches get a single attempt until a request succeeds, so an unreachable API doesn't hold up your process.
 - A message the API dropped (for example, properties over 64 KB) arrives as an error with `dropped`, a list of `{ message, reason }`. Messages the API reports as `failed` are retried, and reported the same way if they still fail.
 - Messages still queued at the shutdown deadline arrive as one error with `batch`.

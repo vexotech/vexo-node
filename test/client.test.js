@@ -4,6 +4,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const http = require('node:http')
 const net = require('node:net')
+const vm = require('node:vm')
 const { Vexo } = require('..')
 const { version } = require('../package.json')
 
@@ -204,11 +205,18 @@ test('rejects messages without a distinctId and after shutdown', async (t) => {
   const { vexo, errors } = client(api.host)
 
   vexo.capture({ event: 'a' })
+  vexo.identify({ traits: { plan: 'pro' } })
   await vexo.shutdown()
   vexo.capture({ distinctId: 'u', event: 'late' })
+  vexo.capture({ event: 'late_and_invalid' })
 
   assert.equal(api.requests.length, 0)
-  assert.equal(errors.length, 2)
+  assert.deepEqual(errors.map((e) => e.message), [
+    'vexo: capture needs a distinctId and an event',
+    'vexo: identify needs a distinctId',
+    'vexo: the client is shut down; message dropped',
+    'vexo: the client is shut down; message dropped'
+  ])
 })
 
 test('drops messages once the queue is full', async (t) => {
@@ -265,6 +273,67 @@ test('drops a message with NaN or Infinity instead of sending null', async (t) =
 
   assert.deepEqual(api.requests[0].body.batch.map((m) => m.event), ['ok'])
   assert.equal(errors.length, 2)
+})
+
+test('drops a message it cannot read or convert instead of throwing', async (t) => {
+  const api = await fakeApi()
+  t.after(api.close)
+  const { vexo, errors } = client(api.host)
+  // What querystring.parse returns, and so Express 5's req.query: String() of it throws a TypeError.
+  const query = Object.create(null)
+  query.user = 'u'
+
+  vexo.capture({ distinctId: query, event: 'null_prototype_id' })
+  vexo.capture({ distinctId: 'u', event: query })
+  vexo.capture({ distinctId: 'u', event: 'null_prototype_message_id', messageId: query })
+  vexo.identify({ distinctId: { toString () { throw new Error('no toString') } } })
+  vexo.capture({ get distinctId () { throw new Error('getter') }, event: 'throwing_getter' })
+  vexo.capture({ distinctId: 'u', get event () { throw 'not an Error' } }) // eslint-disable-line no-throw-literal
+  const noStringForm = new Error()
+  noStringForm.message = query
+  vexo.capture({ distinctId: 'u', get event () { throw noStringForm } })
+  vexo.capture({ distinctId: 'u', get event () { throw new Error() } })
+  vexo.capture({ distinctId: 'u', event: 'throwing_to_json', properties: { toJSON () { throw new Error('no JSON') } } })
+  vexo.capture({ distinctId: 'u', event: 'to_json_throws_null', properties: { toJSON () { throw null } } }) // eslint-disable-line no-throw-literal
+  vexo.capture({ distinctId: 'u', event: 'nan_time', timestamp: NaN })
+  vexo.capture({ distinctId: 'u', event: 'invalid_date', timestamp: new Date('not a date') })
+  const { proxy: revoked, revoke } = Proxy.revocable({}, {})
+  revoke()
+  vexo.capture({ distinctId: 'u', get event () { throw revoked } })
+  vexo.capture({ distinctId: 'u', get event () { throw null } }) // eslint-disable-line no-throw-literal
+  vexo.capture({ distinctId: 'u', event: 'invalid_date_property', properties: { at: new Date('not a date') } })
+  vexo.identify({ distinctId: 'u', traits: { dates: [new Date(0), new Date(NaN)] } })
+  vexo.capture({ distinctId: 'u', event: 'other_realm', properties: { at: vm.runInNewContext('new Date(NaN)') } })
+  vexo.capture({ distinctId: 'u', event: 'invalid_library_date', properties: { at: { toJSON () { return null } } } })
+  class Cents extends Number { valueOf () { return super.valueOf() / 100 } }
+  vexo.capture({ distinctId: 'u', event: 'ok', properties: { at: new Date(0), none: null, boxed: new Number(1.5), cents: new Cents(4990), claims: { [Symbol.toStringTag]: 'Number', a: 1 } } }) // eslint-disable-line no-new-wrappers
+  await vexo.shutdown()
+
+  assert.deepEqual(api.requests[0].body.batch.map((m) => m.event), ['ok'])
+  assert.deepEqual(api.requests[0].body.batch[0].properties, { at: '1970-01-01T00:00:00.000Z', none: null, boxed: 1.5, cents: 49.9, claims: { a: 1 } })
+  const read = "vexo: message dropped, it can't be read or converted: "
+  const json = "vexo: message dropped, it can't be sent as JSON: "
+  assert.deepEqual(errors.map((e) => e.message), [
+    read + 'Cannot convert object to primitive value',
+    read + 'Cannot convert object to primitive value',
+    read + 'Cannot convert object to primitive value',
+    read + 'no toString',
+    read + 'getter',
+    read + 'not an Error',
+    read + 'a value with no string form was thrown',
+    read + 'Error',
+    json + 'no JSON',
+    json + 'null',
+    json + "timestamp is NaN, which JSON can't represent",
+    json + "timestamp is NaN, which JSON can't represent",
+    read + 'a value with no string form was thrown',
+    read + 'null',
+    json + 'at becomes null in JSON, as an invalid date does',
+    json + '1 becomes null in JSON, as an invalid date does',
+    json + 'at becomes null in JSON, as an invalid date does',
+    json + 'at becomes null in JSON, as an invalid date does'
+  ])
+  assert.ok(errors.every((error) => error instanceof Error))
 })
 
 test('splits batches so each request body stays under 5 MB', async (t) => {

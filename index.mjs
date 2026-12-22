@@ -1,6 +1,6 @@
 // The source of the package: ES module, Web APIs only, so it runs on Node.js, Deno, Bun, Cloudflare Workers, and
 // Vercel Edge. index.js is its CommonJS build (npm run build).
-const VERSION = '0.1.0' // the package.json version; a test keeps them equal
+const VERSION = '0.1.1' // the package.json version; a test keeps them equal
 const DEFAULT_HOST = 'https://api.vexo.co'
 // The server rejects a batch of more than 500 messages or a body over 5 MB.
 const MAX_BATCH_SIZE = 500
@@ -8,6 +8,9 @@ const MAX_BODY_BYTES = 5 * 1024 * 1024
 const BATCH_ENVELOPE_BYTES = '{"batch":[]}'.length
 const encoder = new TextEncoder()
 const MAX_BACKOFF_MS = 30000
+
+// A message that capture() or identify() rejects; reported to onError as is.
+class InvalidMessage extends Error {}
 
 export class Vexo {
   /**
@@ -52,28 +55,31 @@ export class Vexo {
    * random UUID; pass your own (an order ID, say) to dedupe across your own retries.
    */
   capture (message) {
-    const { distinctId, event, properties, timestamp, messageId } = message || {}
-    if (!distinctId || !event) {
-      this.onError(new Error('vexo: capture needs a distinctId and an event'))
-      return
-    }
-    this.enqueue({
-      type: 'capture',
-      distinctId: String(distinctId),
-      event: String(event),
-      properties: properties || {},
-      timestamp: epochMillis(timestamp)
-    }, messageId)
+    this.enqueue(() => {
+      const { distinctId, event, properties, timestamp, messageId } = message || {}
+      if (!distinctId || !event) {
+        throw new InvalidMessage('vexo: capture needs a distinctId and an event')
+      }
+      return {
+        type: 'capture',
+        distinctId: String(distinctId),
+        event: String(event),
+        properties: properties || {},
+        timestamp: epochMillis(timestamp),
+        messageId
+      }
+    })
   }
 
   /** Queues an identify: merges `traits` into the person with this distinct id. */
   identify (message) {
-    const { distinctId, traits } = message || {}
-    if (!distinctId) {
-      this.onError(new Error('vexo: identify needs a distinctId'))
-      return
-    }
-    this.enqueue({ type: 'identify', distinctId: String(distinctId), traits: traits || {} })
+    this.enqueue(() => {
+      const { distinctId, traits } = message || {}
+      if (!distinctId) {
+        throw new InvalidMessage('vexo: identify needs a distinctId')
+      }
+      return { type: 'identify', distinctId: String(distinctId), traits: traits || {} }
+    })
   }
 
   /** Sends everything queued. Resolves when the queue is empty; send failures go to onError. */
@@ -98,7 +104,9 @@ export class Vexo {
     await this.flush()
   }
 
-  enqueue (message, messageId) {
+  // Queues the message that build() returns. Never throws: a message that is invalid, or that holds a value that
+  // can't be read or converted, is dropped and reported to onError.
+  enqueue (build) {
     if (this.closed) {
       this.onError(new Error('vexo: the client is shut down; message dropped'))
       return
@@ -107,11 +115,19 @@ export class Vexo {
       this.onError(new Error('vexo: the queue is full; message dropped'))
       return
     }
-    const entry = { message: { ...message, messageId: messageId ? String(messageId) : randomUUID() } }
+    const entry = {}
     try {
-      entry.json = JSON.stringify(entry.message, finiteNumbers)
+      entry.message = build()
+      entry.message.messageId = entry.message.messageId ? String(entry.message.messageId) : randomUUID()
     } catch (error) {
-      this.onError(new Error(`vexo: message dropped, it can't be sent as JSON: ${error.message}`))
+      this.onError(invalidMessage(error) ??
+        new Error(`vexo: message dropped, it can't be read or converted: ${thrownReason(error)}`))
+      return
+    }
+    try {
+      entry.json = JSON.stringify(entry.message, noSilentNull)
+    } catch (error) {
+      this.onError(new Error(`vexo: message dropped, it can't be sent as JSON: ${thrownReason(error)}`))
       return
     }
     entry.bytes = encoder.encode(entry.json).length
@@ -283,13 +299,41 @@ function randomUUID () {
   return hex.join('').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5')
 }
 
-// JSON.stringify writes NaN and Infinity as null, which would change the caller's data silently, so the message is
-// dropped instead, as the other Vexo SDKs do (SPEC.md M8).
-function finiteNumbers (key, value) {
+// JSON.stringify writes NaN and Infinity as null, and so does a toJSON() that returns null, as an invalid Date's and an
+// invalid dayjs, moment, or Luxon date's do. That would change the caller's data silently, so the message is dropped
+// instead; the other Vexo SDKs drop NaN and Infinity too (SPEC.md M8). A boxed number such as new Number(NaN) isn't
+// checked: JSON.stringify unboxes it only after this replacer, and Number.prototype.valueOf.call() could tell one
+// apart only by throwing for every other object, at about ten times the cost of serializing, so it's sent as null,
+// as in 0.1.0.
+// this[key], the value before toJSON(), is read again only for null. In an array, undefined, a function, or a symbol
+// still becomes null, which is how JSON.stringify always writes a missing value.
+function noSilentNull (key, value) {
   if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new TypeError(`${key} is ${value}, which JSON can't represent`)
   }
+  if (value === null && this[key] !== null) {
+    throw new TypeError(`${key} becomes null in JSON, as an invalid date does`)
+  }
   return value
+}
+
+// The InvalidMessage that a builder threw, or undefined. Even instanceof can throw, for a revoked Proxy.
+function invalidMessage (error) {
+  try {
+    return error instanceof InvalidMessage ? error : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// The text of what a getter, toString(), toJSON(), or JSON.stringify threw, which can be anything, even a value with
+// no string form.
+function thrownReason (error) {
+  try {
+    return String(error?.message || error)
+  } catch {
+    return 'a value with no string form was thrown'
+  }
 }
 
 // Integer epoch milliseconds for a Date, a number, or the default (now); an ISO 8601 string is sent as is.

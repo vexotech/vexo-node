@@ -294,6 +294,7 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
   vexo.capture({ distinctId: 'u', get event () { throw noStringForm } })
   vexo.capture({ distinctId: 'u', get event () { throw new Error() } })
   vexo.capture({ distinctId: 'u', event: 'throwing_to_json', properties: { toJSON () { throw new Error('no JSON') } } })
+  vexo.capture({ distinctId: 'u', event: 'to_json_throws_null', properties: { toJSON () { throw null } } }) // eslint-disable-line no-throw-literal
   vexo.capture({ distinctId: 'u', event: 'nan_time', timestamp: NaN })
   vexo.capture({ distinctId: 'u', event: 'invalid_date', timestamp: new Date('not a date') })
   const { proxy: revoked, revoke } = Proxy.revocable({}, {})
@@ -322,6 +323,7 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
     read + 'a value with no string form was thrown',
     read + 'Error',
     json + 'no JSON',
+    json + 'null',
     json + "timestamp is NaN, which JSON can't represent",
     json + "timestamp is NaN, which JSON can't represent",
     read + 'a value with no string form was thrown',

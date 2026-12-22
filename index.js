@@ -305,8 +305,9 @@ function randomUUID () {
 // JSON.stringify writes NaN and Infinity as null, and so does a toJSON() that returns null, as an invalid Date's and an
 // invalid dayjs, moment, or Luxon date's do. That would change the caller's data silently, so the message is dropped
 // instead; the other Vexo SDKs drop NaN and Infinity too (SPEC.md M8). A boxed number such as new Number(NaN) isn't
-// checked: JSON.stringify unboxes it only after this replacer, and telling one apart here would run code that
-// JSON.stringify doesn't (Symbol.toStringTag, valueOf), so it's sent as null, as in 0.1.0.
+// checked: JSON.stringify unboxes it only after this replacer, and Number.prototype.valueOf.call() could tell one
+// apart only by throwing for every other object, at about ten times the cost of serializing, so it's sent as null,
+// as in 0.1.0.
 // this[key], the value before toJSON(), is read again only for null. In an array, undefined, a function, or a symbol
 // still becomes null, which is how JSON.stringify always writes a missing value.
 function noSilentNull (key, value) {

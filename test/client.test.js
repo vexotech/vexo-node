@@ -153,7 +153,7 @@ test('shutdown aborts a response body that stalls at shutdownTimeout', { timeout
 
   assert.ok(Date.now() - started < 2000, `shutdown took ${Date.now() - started} ms`)
   assert.equal(errors.length, 1)
-  assert.equal(errors[0].message, 'vexo: shutdown deadline reached')
+  assert.equal(errors[0].message, 'vexo: batch sent, but its HTTP 200 response broke off: vexo: shutdown deadline reached')
 })
 
 test('the ES module entry exports the same client as the CommonJS build', async () => {

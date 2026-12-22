@@ -241,10 +241,7 @@ export class Vexo {
         text = await response.text()
       } catch (error) {
         if (response.ok) {
-          // A timeout or the shutdown deadline keeps its own message.
-          throw controller.signal.aborted
-            ? error
-            : new Error(`vexo: batch sent, but its HTTP ${response.status} response broke off: ${error.message}`, { cause: error })
+          throw new Error(`vexo: batch sent, but its HTTP ${response.status} response broke off: ${error.message}`, { cause: error })
         }
       }
       return { ok: response.ok, status: response.status, headers: response.headers, text }

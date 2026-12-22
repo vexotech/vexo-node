@@ -60,13 +60,14 @@ class Vexo {
       this.onError(new Error('vexo: capture needs a distinctId and an event'))
       return
     }
-    this.enqueue({
+    this.enqueue(() => ({
       type: 'capture',
       distinctId: String(distinctId),
       event: String(event),
       properties: properties || {},
-      timestamp: epochMillis(timestamp)
-    }, messageId)
+      timestamp: epochMillis(timestamp),
+      messageId: messageId ? String(messageId) : randomUUID()
+    }))
   }
 
   /** Queues an identify: merges `traits` into the person with this distinct id. */
@@ -76,7 +77,7 @@ class Vexo {
       this.onError(new Error('vexo: identify needs a distinctId'))
       return
     }
-    this.enqueue({ type: 'identify', distinctId: String(distinctId), traits: traits || {} })
+    this.enqueue(() => ({ type: 'identify', distinctId: String(distinctId), traits: traits || {}, messageId: randomUUID() }))
   }
 
   /** Sends everything queued. Resolves when the queue is empty; send failures go to onError. */
@@ -101,7 +102,8 @@ class Vexo {
     await this.flush()
   }
 
-  enqueue (message, messageId) {
+  // Queues the message that build() returns.
+  enqueue (build) {
     if (this.closed) {
       this.onError(new Error('vexo: the client is shut down; message dropped'))
       return
@@ -110,7 +112,7 @@ class Vexo {
       this.onError(new Error('vexo: the queue is full; message dropped'))
       return
     }
-    const entry = { message: { ...message, messageId: messageId ? String(messageId) : randomUUID() } }
+    const entry = { message: build() }
     try {
       entry.json = JSON.stringify(entry.message, finiteNumbers)
     } catch (error) {

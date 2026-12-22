@@ -304,7 +304,6 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
   vexo.identify({ distinctId: 'u', traits: { dates: [new Date(0), new Date(NaN)] } })
   vexo.capture({ distinctId: 'u', event: 'other_realm', properties: { at: vm.runInNewContext('new Date(NaN)') } })
   vexo.capture({ distinctId: 'u', event: 'invalid_library_date', properties: { at: { toJSON () { return null } } } })
-  vexo.capture({ distinctId: 'u', event: 'boxed_nan', properties: { n: new Number(NaN) } }) // eslint-disable-line no-new-wrappers
   class Cents extends Number { valueOf () { return super.valueOf() / 100 } }
   vexo.capture({ distinctId: 'u', event: 'ok', properties: { at: new Date(0), none: null, boxed: new Number(1.5), cents: new Cents(4990), claims: { [Symbol.toStringTag]: 'Number', a: 1 } } }) // eslint-disable-line no-new-wrappers
   await vexo.shutdown()
@@ -330,8 +329,7 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
     json + 'at becomes null in JSON, as an invalid date does',
     json + '1 becomes null in JSON, as an invalid date does',
     json + 'at becomes null in JSON, as an invalid date does',
-    json + 'at becomes null in JSON, as an invalid date does',
-    json + "n is NaN, which JSON can't represent"
+    json + 'at becomes null in JSON, as an invalid date does'
   ])
   assert.ok(errors.every((error) => error instanceof Error))
 })

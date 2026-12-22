@@ -301,12 +301,14 @@ function randomUUID () {
 
 // JSON.stringify writes NaN, Infinity, and an invalid Date as null, which would change the caller's data silently, so
 // the message is dropped instead, as the other Vexo SDKs do (SPEC.md M8). A Date's toJSON() returns null only when the
-// Date is invalid, so only for a null value is this[key], the value before toJSON(), read again.
+// Date is invalid, so only for a null value is this[key], the value before toJSON(), read again. The Date check uses
+// the object's tag, not instanceof, so that it also catches a Date from another realm, such as a vm context. A boxed
+// number, such as new Number(NaN), isn't checked: JSON.stringify unboxes it only after this replacer runs.
 function noSilentNull (key, value) {
   if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new TypeError(`${key} is ${value}, which JSON can't represent`)
   }
-  if (value === null && this[key] instanceof Date) {
+  if (value === null && Object.prototype.toString.call(this[key]) === '[object Date]') {
     throw new TypeError(`${key} is an invalid Date, which JSON can't represent`)
   }
   return value

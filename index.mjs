@@ -120,9 +120,8 @@ export class Vexo {
       entry.message = build()
       entry.message.messageId = entry.message.messageId ? String(entry.message.messageId) : randomUUID()
     } catch (error) {
-      this.onError(error instanceof InvalidMessage
-        ? error
-        : new Error(`vexo: message dropped, it can't be read or converted: ${thrownReason(error)}`))
+      this.onError(invalidMessage(error) ??
+        new Error(`vexo: message dropped, it can't be read or converted: ${thrownReason(error)}`))
       return
     }
     try {
@@ -300,13 +299,25 @@ function randomUUID () {
   return hex.join('').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5')
 }
 
-// JSON.stringify writes NaN and Infinity as null, which would change the caller's data silently, so the message is
-// dropped instead, as the other Vexo SDKs do (SPEC.md M8).
+// JSON.stringify writes NaN, Infinity, and an invalid Date as null, which would change the caller's data silently, so
+// the message is dropped instead, as the other Vexo SDKs do (SPEC.md M8). this[key] is the value before toJSON().
 function finiteNumbers (key, value) {
   if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new TypeError(`${key} is ${value}, which JSON can't represent`)
   }
+  if (this[key] instanceof Date && Number.isNaN(this[key].getTime())) {
+    throw new TypeError(`${key} is an invalid Date, which JSON can't represent`)
+  }
   return value
+}
+
+// The InvalidMessage that a builder threw, or undefined. Even instanceof can throw, for a revoked Proxy.
+function invalidMessage (error) {
+  try {
+    return error instanceof InvalidMessage ? error : undefined
+  } catch {
+    return undefined
+  }
 }
 
 // The text of what a getter, toString(), toJSON(), or JSON.stringify threw, which can be anything, even a value with

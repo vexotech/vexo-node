@@ -295,19 +295,35 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
   vexo.capture({ distinctId: 'u', event: 'throwing_to_json', properties: { toJSON () { throw new Error('no JSON') } } })
   vexo.capture({ distinctId: 'u', event: 'nan_time', timestamp: NaN })
   vexo.capture({ distinctId: 'u', event: 'invalid_date', timestamp: new Date('not a date') })
-  vexo.capture({ distinctId: 'u', event: 'ok' })
+  const { proxy: revoked, revoke } = Proxy.revocable({}, {})
+  revoke()
+  vexo.capture({ distinctId: 'u', get event () { throw revoked } })
+  vexo.capture({ distinctId: 'u', event: 'invalid_date_property', properties: { at: new Date('not a date') } })
+  vexo.identify({ distinctId: 'u', traits: { dates: [new Date(0), new Date(NaN)] } })
+  vexo.capture({ distinctId: 'u', event: 'ok', properties: { at: new Date(0) } })
   await vexo.shutdown()
 
   assert.deepEqual(api.requests[0].body.batch.map((m) => m.event), ['ok'])
+  assert.equal(api.requests[0].body.batch[0].properties.at, '1970-01-01T00:00:00.000Z')
   const read = "vexo: message dropped, it can't be read or converted: "
   const json = "vexo: message dropped, it can't be sent as JSON: "
-  assert.equal(errors.length, 11)
-  errors.slice(0, 8).forEach((error) => assert.ok(error.message.startsWith(read) && error.message.length > read.length))
-  errors.slice(8).forEach((error) => assert.ok(error.message.startsWith(json) && error.message.length > json.length))
-  assert.equal(errors[5].message, read + 'not an Error')
-  assert.equal(errors[6].message, read + 'a value with no string form was thrown')
-  assert.equal(errors[7].message, read + 'Error')
-  assert.equal(errors[8].message, json + 'no JSON')
+  assert.deepEqual(errors.map((e) => e.message), [
+    read + 'Cannot convert object to primitive value',
+    read + 'Cannot convert object to primitive value',
+    read + 'Cannot convert object to primitive value',
+    read + 'no toString',
+    read + 'getter',
+    read + 'not an Error',
+    read + 'a value with no string form was thrown',
+    read + 'Error',
+    json + 'no JSON',
+    json + "timestamp is NaN, which JSON can't represent",
+    json + "timestamp is NaN, which JSON can't represent",
+    read + 'a value with no string form was thrown',
+    json + "at is an invalid Date, which JSON can't represent",
+    json + "1 is an invalid Date, which JSON can't represent"
+  ])
+  assert.ok(errors.every((error) => error instanceof Error))
 })
 
 test('splits batches so each request body stays under 5 MB', async (t) => {

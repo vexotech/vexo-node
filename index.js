@@ -123,10 +123,11 @@ class Vexo {
       entry.message = build()
       entry.json = JSON.stringify(entry.message, finiteNumbers)
     } catch (error) {
-      // Your getters and toString() can throw anything, an Error or not.
+      // Your getters and toString() can throw anything, so only an Error's message is read.
+      const reason = error instanceof Error ? error.message : `a ${typeof error} was thrown`
       this.onError(error instanceof InvalidMessage
         ? error
-        : new Error(`vexo: message dropped, it can't be sent as JSON: ${error?.message ?? error}`))
+        : new Error(`vexo: message dropped, it can't be sent as JSON: ${reason}`))
       return
     }
     entry.bytes = encoder.encode(entry.json).length

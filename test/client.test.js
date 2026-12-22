@@ -295,6 +295,8 @@ test('drops a message it cannot read or convert instead of throwing', async (t) 
     assert.ok(error instanceof Error)
     assert.match(error.message, /^vexo: message dropped/)
   }
+  assert.equal(errors[0].message, "vexo: message dropped, it can't be sent as JSON: Cannot convert object to primitive value")
+  assert.equal(errors[5].message, "vexo: message dropped, it can't be sent as JSON: a string was thrown")
 })
 
 test('splits batches so each request body stays under 5 MB', async (t) => {

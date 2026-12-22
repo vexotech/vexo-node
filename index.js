@@ -12,6 +12,9 @@ const BATCH_ENVELOPE_BYTES = '{"batch":[]}'.length
 const encoder = new TextEncoder()
 const MAX_BACKOFF_MS = 30000
 
+// A message that capture() or identify() rejects; reported to onError as is.
+class InvalidMessage extends Error {}
+
 class Vexo {
   /**
    * @param {string} apiKey your app's Vexo API key
@@ -55,29 +58,31 @@ class Vexo {
    * random UUID; pass your own (an order ID, say) to dedupe across your own retries.
    */
   capture (message) {
-    const { distinctId, event, properties, timestamp, messageId } = message || {}
-    if (!distinctId || !event) {
-      this.onError(new Error('vexo: capture needs a distinctId and an event'))
-      return
-    }
-    this.enqueue(() => ({
-      type: 'capture',
-      distinctId: String(distinctId),
-      event: String(event),
-      properties: properties || {},
-      timestamp: epochMillis(timestamp),
-      messageId: messageId ? String(messageId) : randomUUID()
-    }))
+    this.enqueue(() => {
+      const { distinctId, event, properties, timestamp, messageId } = message || {}
+      if (!distinctId || !event) {
+        throw new InvalidMessage('vexo: capture needs a distinctId and an event')
+      }
+      return {
+        type: 'capture',
+        distinctId: String(distinctId),
+        event: String(event),
+        properties: properties || {},
+        timestamp: epochMillis(timestamp),
+        messageId: messageId ? String(messageId) : randomUUID()
+      }
+    })
   }
 
   /** Queues an identify: merges `traits` into the person with this distinct id. */
   identify (message) {
-    const { distinctId, traits } = message || {}
-    if (!distinctId) {
-      this.onError(new Error('vexo: identify needs a distinctId'))
-      return
-    }
-    this.enqueue(() => ({ type: 'identify', distinctId: String(distinctId), traits: traits || {}, messageId: randomUUID() }))
+    this.enqueue(() => {
+      const { distinctId, traits } = message || {}
+      if (!distinctId) {
+        throw new InvalidMessage('vexo: identify needs a distinctId')
+      }
+      return { type: 'identify', distinctId: String(distinctId), traits: traits || {}, messageId: randomUUID() }
+    })
   }
 
   /** Sends everything queued. Resolves when the queue is empty; send failures go to onError. */
@@ -102,7 +107,8 @@ class Vexo {
     await this.flush()
   }
 
-  // Queues the message that build() returns.
+  // Queues the message that build() returns. Never throws: a message that is invalid, or that holds a value that
+  // can't be read or converted, is dropped and reported to onError.
   enqueue (build) {
     if (this.closed) {
       this.onError(new Error('vexo: the client is shut down; message dropped'))
@@ -112,11 +118,15 @@ class Vexo {
       this.onError(new Error('vexo: the queue is full; message dropped'))
       return
     }
-    const entry = { message: build() }
+    const entry = {}
     try {
+      entry.message = build()
       entry.json = JSON.stringify(entry.message, finiteNumbers)
     } catch (error) {
-      this.onError(new Error(`vexo: message dropped, it can't be sent as JSON: ${error.message}`))
+      // Your getters and toString() can throw anything, an Error or not.
+      this.onError(error instanceof InvalidMessage
+        ? error
+        : new Error(`vexo: message dropped, it can't be sent as JSON: ${error?.message ?? error}`))
       return
     }
     entry.bytes = encoder.encode(entry.json).length

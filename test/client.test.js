@@ -204,11 +204,16 @@ test('rejects messages without a distinctId and after shutdown', async (t) => {
   const { vexo, errors } = client(api.host)
 
   vexo.capture({ event: 'a' })
+  vexo.identify({ traits: { plan: 'pro' } })
   await vexo.shutdown()
   vexo.capture({ distinctId: 'u', event: 'late' })
 
   assert.equal(api.requests.length, 0)
-  assert.equal(errors.length, 2)
+  assert.deepEqual(errors.map((e) => e.message), [
+    'vexo: capture needs a distinctId and an event',
+    'vexo: identify needs a distinctId',
+    'vexo: the client is shut down; message dropped'
+  ])
 })
 
 test('drops messages once the queue is full', async (t) => {
@@ -265,6 +270,31 @@ test('drops a message with NaN or Infinity instead of sending null', async (t) =
 
   assert.deepEqual(api.requests[0].body.batch.map((m) => m.event), ['ok'])
   assert.equal(errors.length, 2)
+})
+
+test('drops a message it cannot read or convert instead of throwing', async (t) => {
+  const api = await fakeApi()
+  t.after(api.close)
+  const { vexo, errors } = client(api.host)
+  // What querystring.parse returns, and so Express 5's req.query: String() of it throws a TypeError.
+  const query = Object.create(null)
+  query.user = 'u'
+
+  vexo.capture({ distinctId: query, event: 'null_prototype_id' })
+  vexo.capture({ distinctId: 'u', event: query })
+  vexo.capture({ distinctId: 'u', event: 'null_prototype_message_id', messageId: query })
+  vexo.identify({ distinctId: { toString () { throw new Error('no toString') } } })
+  vexo.capture({ get distinctId () { throw new Error('getter') }, event: 'throwing_getter' })
+  vexo.capture({ distinctId: 'u', get event () { throw 'not an Error' } }) // eslint-disable-line no-throw-literal
+  vexo.capture({ distinctId: 'u', event: 'ok' })
+  await vexo.shutdown()
+
+  assert.deepEqual(api.requests[0].body.batch.map((m) => m.event), ['ok'])
+  assert.equal(errors.length, 6)
+  for (const error of errors) {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /^vexo: message dropped/)
+  }
 })
 
 test('splits batches so each request body stays under 5 MB', async (t) => {

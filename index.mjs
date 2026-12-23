@@ -24,7 +24,7 @@ export class Vexo {
     this.apiKey = apiKey
     // Whitespace around it, as a .env file can leave, would land in the request's path.
     this.host = (options.host || DEFAULT_HOST).trim().replace(/\/+$/, '')
-    this.url = `${this.host}/v1/batch`
+    this.url = isHttpUrl(this.host) ? `${this.host}/v1/batch` : null // null: send() reports each batch
     this.flushAt = Math.max(1, Math.min(options.flushAt ?? 100, MAX_BATCH_SIZE))
     this.flushInterval = options.flushInterval ?? 10000
     this.maxRetries = options.maxRetries ?? 3
@@ -178,7 +178,7 @@ export class Vexo {
   async send (batch) {
     // A host that isn't an http or https URL, or that holds a user name or password, which fetch() refuses, would fail
     // every batch as if the network were down (SPEC W3): report it at once.
-    if (!isHttpUrl(this.host)) {
+    if (!this.url) {
       throw new Error('vexo: batch not sent: host must be an http or https URL without a user name or password; ' +
         'check the host setting')
     }

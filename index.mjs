@@ -23,16 +23,16 @@ export class Vexo {
     }
     this.apiKey = apiKey
     // Whitespace and slashes at the end, in any mix, as a .env file can leave them, would land in the request's path;
-    // a host that's empty once they're removed selects the default (SPEC W3). String(): a host that isn't a string
-    // can't make the constructor throw.
+    // a host that's empty once they're removed selects the default (SPEC W3). String(): a URL object, or another
+    // value with a string form, works.
     this.host = String(options.host || '').trim().replace(/[\s/]+$/, '') || DEFAULT_HOST
     this.url = isHttpUrl(this.host) ? `${this.host}/v1/batch` : null // null: send() reports each batch
-    this.flushAt = Math.max(1, Math.min(options.flushAt ?? 100, MAX_BATCH_SIZE))
-    this.flushInterval = options.flushInterval ?? 10000
-    this.maxRetries = options.maxRetries ?? 3
-    this.maxQueueSize = options.maxQueueSize ?? 10000
-    this.timeout = options.timeout ?? 10000
-    this.shutdownTimeout = options.shutdownTimeout ?? 10000
+    this.flushAt = Math.max(1, Math.min(numberOr(options.flushAt, 100), MAX_BATCH_SIZE))
+    this.flushInterval = numberOr(options.flushInterval, 10000)
+    this.maxRetries = numberOr(options.maxRetries, 3)
+    this.maxQueueSize = numberOr(options.maxQueueSize, 10000)
+    this.timeout = numberOr(options.timeout, 10000)
+    this.shutdownTimeout = numberOr(options.shutdownTimeout, 10000)
     this.onError = options.onError || ((error) => console.error(`[vexo] ${error.message}`))
 
     this.queue = []
@@ -408,6 +408,13 @@ function responseData (text) {
 }
 
 // An http or https URL without a user name or password, which Request() refuses.
+// A numeric option, or `fallback` when it's missing or not a number: Number() of an unset environment variable is NaN,
+// which makes every comparison false, so flush() would send empty batches, and a failing batch be retried, without end.
+function numberOr (value, fallback) {
+  const number = Number(value ?? fallback)
+  return Number.isNaN(number) ? fallback : number
+}
+
 function isHttpUrl (url) {
   try {
     const { protocol, username, password } = new URL(url)

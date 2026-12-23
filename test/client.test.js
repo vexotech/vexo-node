@@ -412,6 +412,23 @@ test('strips whitespace and trailing slashes around the host, in any mix, and do
   assert.deepEqual(api.requests.map((request) => request.url), ['/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch'])
 })
 
+test('takes the default for a numeric option that is not a number', async (t) => {
+  // Number() of an unset environment variable is NaN, which made every comparison false: flush() sent empty batches
+  // without end, and a batch that kept failing was retried without end, with nothing reported.
+  const api = await fakeApi(Array.from({ length: 5 }, () => ({ status: 500, headers: { 'Retry-After': '0' } })))
+  t.after(api.close)
+  const names = ['flushAt', 'flushInterval', 'maxRetries', 'maxQueueSize', 'timeout', 'shutdownTimeout']
+  const { vexo, errors } = client(api.host, Object.fromEntries(names.map((name) => [name, Number(undefined)])))
+  t.after(() => vexo.shutdown())
+  const hung = new Promise((resolve) => setTimeout(resolve, 5000, 'hung').unref())
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+
+  assert.notEqual(await Promise.race([vexo.flush(), hung]), 'hung')
+  assert.equal(api.requests.length, 4) // the default 3 retries
+  assert.deepEqual(errors.map((error) => error.status), [500])
+})
+
 test('takes a host that is empty once trimmed as the default host', async (t) => {
   // An unset VEXO_HOST= line in a .env file, say. fetch() is stubbed: nothing leaves the process.
   const realFetch = globalThis.fetch

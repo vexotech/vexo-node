@@ -393,7 +393,7 @@ function responseData (text) {
   }
 }
 
-// An http or https URL that fetch() can request: Request() refuses one with a user name or password.
+// An http or https URL without a user name or password, which Request() refuses.
 function isHttpUrl (url) {
   try {
     const { protocol, username, password } = new URL(url)

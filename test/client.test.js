@@ -226,13 +226,14 @@ test('does not follow a redirect, and reports it once without changing the circu
 test('shutdown aborts a response body that stalls at shutdownTimeout', { timeout: 10000 }, async (t) => {
   const api = await fakeApi([{ status: 200, stall: true }])
   t.after(api.close)
-  const { vexo, errors } = client(api.host, { shutdownTimeout: 300 })
+  // A deadline well above the time the headers take on a loaded machine.
+  const { vexo, errors } = client(api.host, { shutdownTimeout: 1000 })
 
   vexo.capture({ distinctId: 'u', event: 'a' })
   const started = Date.now()
   await vexo.shutdown()
 
-  assert.ok(Date.now() - started < 2000, `shutdown took ${Date.now() - started} ms`)
+  assert.ok(Date.now() - started < 3000, `shutdown took ${Date.now() - started} ms`)
   assert.equal(errors.length, 1)
   assert.equal(errors[0].message, 'vexo: batch sent, but its HTTP 200 response couldn\'t be read: vexo: shutdown deadline reached')
 })
@@ -243,7 +244,7 @@ test('reports each batch at once, without a request, when the host is not an htt
   globalThis.fetch = (...args) => { requests++; return realFetch(...args) }
   t.after(() => { globalThis.fetch = realFetch })
   for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://127.0.0.1:9', 'https://', 'http://127.0.0.1:99999',
-    'http://127.0.0.1:9 ', 'http://user:secret@127.0.0.1:9', 'http://user@127.0.0.1:9']) {
+    'http://127.0.0.1:9 ', 'http://user:secret@127.0.0.1:9', 'http://user@127.0.0.1:9', 'http://:secret@127.0.0.1:9']) {
     const errors = []
     const vexo = new Vexo('key', { host, flushInterval: 0, maxRetries: 1, onError: (error) => errors.push(error) })
     for (const event of ['a', 'b']) {

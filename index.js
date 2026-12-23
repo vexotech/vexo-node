@@ -25,7 +25,8 @@ class Vexo {
       throw new Error('vexo: an API key is required')
     }
     this.apiKey = apiKey
-    this.host = (options.host || DEFAULT_HOST).replace(/\/+$/, '')
+    // Whitespace around it, as a .env file can leave, would land in the request's path.
+    this.host = (options.host || DEFAULT_HOST).trim().replace(/\/+$/, '')
     this.url = `${this.host}/v1/batch`
     this.flushAt = Math.max(1, Math.min(options.flushAt ?? 100, MAX_BATCH_SIZE))
     this.flushInterval = options.flushInterval ?? 10000
@@ -178,10 +179,11 @@ class Vexo {
   // POST /v1/batch. Network errors, 429 and 5xx are retried with exponential backoff (or the server's Retry-After);
   // messages the server reports as failed are sent again the same way. Dropped messages are reported, not retried.
   async send (batch) {
-    // A host that fetch() can't request would fail every batch as if the network were down (SPEC W3): report it at
-    // once. Both strings, because the URL parser drops spaces around the host that fetch() then finds in the path.
-    if (!isHttpUrl(this.host) || !isHttpUrl(this.url)) {
-      throw new Error('vexo: batch not sent: host must be an http or https URL; check the host setting')
+    // A host that isn't an http or https URL, or that holds a user name or password, which fetch() refuses, would fail
+    // every batch as if the network were down (SPEC W3): report it at once.
+    if (!isHttpUrl(this.host)) {
+      throw new Error('vexo: batch not sent: host must be an http or https URL without a user name or password; ' +
+        'check the host setting')
     }
     const maxRetries = this.circuitOpen ? 0 : this.maxRetries
     // What the last attempt failed with, if it failed as a whole: reported when the shutdown deadline ends the wait.

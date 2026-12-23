@@ -265,12 +265,14 @@ test('shutdown aborts a response body that stalls at shutdownTimeout', { timeout
 })
 
 test('reports each batch at once, without a request, when the host is not an http or https URL', async (t) => {
+  // fetch() is stubbed: nothing leaves the process, even where a host is taken for the default one.
   const realFetch = globalThis.fetch
   let requests = 0
-  globalThis.fetch = (...args) => { requests++; return realFetch(...args) }
+  globalThis.fetch = async () => { requests++; throw new TypeError('fetch failed') }
   t.after(() => { globalThis.fetch = realFetch })
-  // data: is answered with 200 by fetch() itself, so each batch counted as delivered.
-  for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://127.0.0.1:9', 'data:,', 'https://',
+  // data: is answered with 200 by fetch() itself, so each batch counted as delivered. A host of only slashes isn't
+  // empty, so it isn't the default host either.
+  for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://127.0.0.1:9', 'data:,', 'https://', '/', ' / ',
     'http://127.0.0.1:99999', 'http://user:secret@127.0.0.1:9', 'http://user@127.0.0.1:9', 'http://:secret@127.0.0.1:9']) {
     const errors = []
     const vexo = new Vexo('key', { host, flushInterval: 0, maxRetries: 1, onError: (error) => errors.push(error) })
@@ -453,6 +455,26 @@ test('takes the default for a numeric option that is not a number', async (t) =>
   assert.notEqual(await Promise.race([vexo.flush(), hung]), 'hung')
   assert.equal(api.requests.length, 4) // the default 3 retries
   assert.deepEqual(errors.map((error) => error.status), [500])
+})
+
+test('takes the default for a numeric option that is blank or not a number, and caps a timer', () => {
+  // Number('') of an empty environment variable is 0, which dropped every capture as over the queue, or failed every
+  // request as timed out. A timer of 2 ** 31 ms or more (Infinity, say) fires at once: shutdown dropped the batch.
+  // Nothing is captured, and the host is a closed local port.
+  const defaults = { flushAt: 100, flushInterval: 10000, maxRetries: 3, maxQueueSize: 10000, timeout: 10000, shutdownTimeout: 10000 }
+  const host = 'http://127.0.0.1:9'
+  const options = (value) => Object.fromEntries(Object.keys(defaults).map((name) => [name, value]))
+  const values = (vexo) => Object.fromEntries(Object.keys(defaults).map((name) => [name, vexo[name]]))
+  for (const value of [NaN, '', ' \n', 'x']) {
+    const vexo = new Vexo('key', { host, ...options(value) })
+    assert.deepEqual(values(vexo), defaults, JSON.stringify(value))
+    vexo.shutdown()
+  }
+  for (const value of [Infinity, 2 ** 31, '1e12']) {
+    const vexo = new Vexo('key', { host, flushInterval: value, timeout: value, shutdownTimeout: value })
+    assert.deepEqual([vexo.flushInterval, vexo.timeout, vexo.shutdownTimeout], [2 ** 31 - 1, 2 ** 31 - 1, 2 ** 31 - 1])
+    vexo.shutdown()
+  }
 })
 
 test('takes a host that is empty once trimmed as the default host', async (t) => {

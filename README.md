@@ -121,7 +121,7 @@ On a long-lived Deno or Bun server, use the client as you would on Node.js: the 
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `host` | `https://api.vexo.co` | API base URL: an `http` or `https` URL without a user name or password. With any other value, each batch goes to `onError` without being sent. Whitespace around it, and slashes at its end, are removed; one that's empty then selects the default. `fetch()` refuses some ports (6000, for example), so a `host` with one fails each request as a network error. |
+| `host` | `https://api.vexo.co` | API base URL: an `http` or `https` URL without a user name or password. With any other value, each batch goes to `onError` without being sent. One that's empty or only whitespace selects the default; any other loses whitespace around it and slashes at its end. `fetch()` refuses some ports (6000, for example), so a `host` with one fails each request as a network error. |
 | `flushAt` | `100` | Send a batch when this many messages are queued (1 to 500). |
 | `flushInterval` | `10000` | Send whatever is queued every this many milliseconds. `0` turns the timer off, so messages go out only on `flushAt`, `flush()`, and `shutdown()`. |
 | `maxRetries` | `3` | Retries for network errors, `429`, and `5xx` responses. |
@@ -130,7 +130,7 @@ On a long-lived Deno or Bun server, use the client as you would on Node.js: the 
 | `shutdownTimeout` | `10000` | How long `shutdown()` keeps sending, in milliseconds. |
 | `onError` | `console.error` | Called with send failures and with messages the server dropped. If it throws, or returns a promise that rejects, its error and the message of the report it was handling are written with `console.error`, and sending goes on. |
 
-A numeric option that isn't a number, such as `Number()` of an unset environment variable, takes its default.
+A numeric option that's blank or isn't a number, such as an empty or unset environment variable, takes its default. `flushInterval`, `timeout`, and `shutdownTimeout` stop at 2147483647 ms, the longest a timer waits.
 
 ### `vexo.capture({ distinctId, event, properties?, timestamp?, messageId? })`
 

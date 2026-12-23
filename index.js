@@ -7,6 +7,8 @@ const VERSION = '0.1.2' // the package.json version; a test keeps them equal
 const DEFAULT_HOST = 'https://api.vexo.co'
 // The server rejects a batch of more than 500 messages or a body over 5 MB.
 const MAX_BATCH_SIZE = 500
+// The longest a timer waits, in ms: one of 2 ** 31 ms or more (Infinity, say) fires at once.
+const MAX_DELAY = 2 ** 31 - 1
 const MAX_BODY_BYTES = 5 * 1024 * 1024
 const BATCH_ENVELOPE_BYTES = '{"batch":[]}'.length
 const encoder = new TextEncoder()
@@ -25,17 +27,18 @@ class Vexo {
       throw new Error('vexo: an API key is required')
     }
     this.apiKey = apiKey
-    // Whitespace and slashes at the end, in any mix, as a .env file can leave them, would land in the request's path;
-    // a host that's empty once they're removed selects the default (SPEC W3). String(): a URL object, or another
-    // value with a string form, works.
-    this.host = String(options.host || '').trim().replace(/[\s/]+$/, '') || DEFAULT_HOST
+    // A host that's empty or only whitespace selects the default. Any other loses whitespace and slashes at its end, in
+    // any mix, as a .env file can leave them, which would land in the request's path; one of only slashes isn't a URL
+    // (SPEC W3). String(): a URL object, or another value with a string form, works.
+    const host = String(options.host || '').trim()
+    this.host = host ? host.replace(/[\s/]+$/, '') : DEFAULT_HOST
     this.url = isHttpUrl(this.host) ? `${this.host}/v1/batch` : null // null: send() reports each batch
     this.flushAt = Math.max(1, Math.min(numberOr(options.flushAt, 100), MAX_BATCH_SIZE))
-    this.flushInterval = numberOr(options.flushInterval, 10000)
+    this.flushInterval = Math.min(numberOr(options.flushInterval, 10000), MAX_DELAY)
     this.maxRetries = numberOr(options.maxRetries, 3)
     this.maxQueueSize = numberOr(options.maxQueueSize, 10000)
-    this.timeout = numberOr(options.timeout, 10000)
-    this.shutdownTimeout = numberOr(options.shutdownTimeout, 10000)
+    this.timeout = Math.min(numberOr(options.timeout, 10000), MAX_DELAY)
+    this.shutdownTimeout = Math.min(numberOr(options.shutdownTimeout, 10000), MAX_DELAY)
     this.onError = options.onError || ((error) => console.error(`[vexo] ${error.message}`))
 
     this.queue = []
@@ -420,14 +423,15 @@ function parseJson (text) {
   }
 }
 
-// A numeric option, or `fallback` when it's missing or not a number: Number() of an unset environment variable is NaN,
-// which makes every comparison false, so flush() would send empty batches, and a failing batch be retried, without end.
+// A numeric option, or `fallback` when it's missing, blank, or not a number. Number() of an unset environment variable is
+// NaN, which makes every comparison false, so flush() would send empty batches, and a failing batch be retried, without
+// end; Number() of an empty one is 0, which would drop every capture as over the queue.
 function numberOr (value, fallback) {
-  const number = Number(value ?? fallback)
+  const number = typeof value === 'string' && value.trim() === '' ? NaN : Number(value ?? fallback)
   return Number.isNaN(number) ? fallback : number
 }
 
-// An http or https URL without a user name or password, which Request() refuses.
+// An http or https URL without a user name or password: Request() refuses a URL with either.
 function isHttpUrl (url) {
   try {
     const { protocol, username, password } = new URL(url)

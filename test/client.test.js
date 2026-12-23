@@ -242,7 +242,8 @@ test('reports each batch at once, without a request, when the host is not an htt
   let requests = 0
   globalThis.fetch = (...args) => { requests++; return realFetch(...args) }
   t.after(() => { globalThis.fetch = realFetch })
-  for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://127.0.0.1:9', 'https://']) {
+  for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://127.0.0.1:9', 'https://', 'http://127.0.0.1:99999',
+    'http://127.0.0.1:9 ', 'http://user:secret@127.0.0.1:9', 'http://user@127.0.0.1:9']) {
     const errors = []
     const vexo = new Vexo('key', { host, flushInterval: 0, maxRetries: 1, onError: (error) => errors.push(error) })
     for (const event of ['a', 'b']) {
@@ -251,7 +252,7 @@ test('reports each batch at once, without a request, when the host is not an htt
     }
 
     // No retry and no circuit: each batch is reported once, with a message that points at the host setting.
-    const message = `vexo: batch not sent: host must be an http or https URL, got ${JSON.stringify(vexo.host)}; check the host setting`
+    const message = 'vexo: batch not sent: host must be an http or https URL; check the host setting'
     assert.deepEqual(errors.map((error) => [error.message, error.status, error.batch.map((m) => m.event)]),
       [[message, undefined, ['a']], [message, undefined, ['b']]])
     assert.equal(vexo.circuitOpen, false)

@@ -177,9 +177,10 @@ class Vexo {
   // POST /v1/batch. Network errors, 429 and 5xx are retried with exponential backoff (or the server's Retry-After);
   // messages the server reports as failed are sent again the same way. Dropped messages are reported, not retried.
   async send (batch) {
-    // A host that isn't a URL would fail every request as if the network were down (SPEC W3): report it at once.
-    if (!isHttpUrl(this.host)) {
-      throw new Error(`vexo: batch not sent: host must be an http or https URL, got ${JSON.stringify(this.host)}; check the host setting`)
+    // A host that fetch() can't request would fail every batch as if the network were down (SPEC W3): report it at
+    // once. Both strings, because the URL parser drops spaces around the host that fetch() then finds in the path.
+    if (!isHttpUrl(this.host) || !isHttpUrl(`${this.host}/v1/batch`)) {
+      throw new Error('vexo: batch not sent: host must be an http or https URL; check the host setting')
     }
     const maxRetries = this.circuitOpen ? 0 : this.maxRetries
     // What the last attempt failed with, if it failed as a whole: reported when the shutdown deadline ends the wait.
@@ -391,9 +392,11 @@ function responseData (text) {
   }
 }
 
+// An http or https URL that fetch() can request: Request() refuses one with a user name or password.
 function isHttpUrl (url) {
   try {
-    return ['http:', 'https:'].includes(new URL(url).protocol)
+    const { protocol, username, password } = new URL(url)
+    return (protocol === 'http:' || protocol === 'https:') && !username && !password
   } catch {
     return false
   }

@@ -396,16 +396,32 @@ test('sends to an https host, the default one included', async (t) => {
   assert.deepEqual(errors, [])
 })
 
-test('strips whitespace around the host', async (t) => {
-  // As a .env file can leave it. The space after the slash would otherwise land in the path.
+test('strips whitespace and trailing slashes around the host, in any mix, and takes a URL object', async (t) => {
+  // As a .env file can leave it. A space left at the end would otherwise land in the path.
   const api = await fakeApi()
   t.after(api.close)
-  const { vexo, errors } = client(` ${api.host}/ \n`)
+  for (const host of [` ${api.host}/ \n`, `${api.host} /`, new URL(api.host)]) {
+    const { vexo, errors } = client(host)
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    await vexo.shutdown()
+    assert.deepEqual(errors, [], String(host))
+  }
 
+  assert.deepEqual(api.requests.map((request) => request.url), ['/v1/batch', '/v1/batch', '/v1/batch'])
+})
+
+test('takes a host that is empty once trimmed as the default host', async (t) => {
+  // An unset VEXO_HOST= line in a .env file, say. fetch() is stubbed: nothing leaves the process.
+  const realFetch = globalThis.fetch
+  const urls = []
+  globalThis.fetch = async (url) => { urls.push(url); return new Response('{}', { status: 200 }) }
+  t.after(() => { globalThis.fetch = realFetch })
+  const errors = []
+  const vexo = new Vexo('key', { host: ' \n', flushInterval: 0, onError: (error) => errors.push(error) })
   vexo.capture({ distinctId: 'u', event: 'a' })
-  await vexo.flush()
+  await vexo.shutdown()
 
-  assert.deepEqual(api.requests.map((request) => request.url), ['/v1/batch'])
+  assert.deepEqual(urls, ['https://api.vexo.co/v1/batch'])
   assert.deepEqual(errors, [])
 })
 

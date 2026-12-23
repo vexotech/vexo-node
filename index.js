@@ -25,8 +25,9 @@ class Vexo {
       throw new Error('vexo: an API key is required')
     }
     this.apiKey = apiKey
-    // Whitespace around it, as a .env file can leave, would land in the request's path.
-    this.host = (options.host || DEFAULT_HOST).trim().replace(/\/+$/, '')
+    // Whitespace and slashes at the end, in any mix, as a .env file can leave them, would land in the request's path;
+    // a host that's empty once they're removed selects the default (SPEC W3). String(): a URL object works too.
+    this.host = String(options.host || '').trim().replace(/[\s/]+$/, '') || DEFAULT_HOST
     this.url = isHttpUrl(this.host) ? `${this.host}/v1/batch` : null // null: send() reports each batch
     this.flushAt = Math.max(1, Math.min(options.flushAt ?? 100, MAX_BATCH_SIZE))
     this.flushInterval = options.flushInterval ?? 10000

@@ -121,14 +121,14 @@ On a long-lived Deno or Bun server, use the client as you would on Node.js: the 
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `host` | `https://api.vexo.co` | API base URL: an `http` or `https` URL without a user name or password. With any other value, each batch goes to `onError` without being sent. |
+| `host` | `https://api.vexo.co` | API base URL: an `http` or `https` URL without a user name or password. With any other value, each batch goes to `onError` without being sent. Whitespace around it, and slashes at its end, are removed; one that's empty then selects the default. |
 | `flushAt` | `100` | Send a batch when this many messages are queued (1 to 500). |
 | `flushInterval` | `10000` | Send whatever is queued every this many milliseconds. `0` turns the timer off, so messages go out only on `flushAt`, `flush()`, and `shutdown()`. |
 | `maxRetries` | `3` | Retries for network errors, `429`, and `5xx` responses. |
 | `maxQueueSize` | `10000` | Messages kept in memory; new messages are dropped once it's full. |
 | `timeout` | `10000` | Request timeout in milliseconds, including reading the response. |
 | `shutdownTimeout` | `10000` | How long `shutdown()` keeps sending, in milliseconds. |
-| `onError` | `console.error` | Called with send failures and with messages the server dropped. If it throws, or returns a promise that rejects, its error and the report it was handling are written with `console.error`, and sending goes on. |
+| `onError` | `console.error` | Called with send failures and with messages the server dropped. If it throws, or returns a promise that rejects, its error and the message of the report it was handling are written with `console.error`, and sending goes on. |
 
 ### `vexo.capture({ distinctId, event, properties?, timestamp?, messageId? })`
 

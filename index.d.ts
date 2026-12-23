@@ -1,5 +1,5 @@
 export interface VexoOptions {
-  /** API base URL: an http or https URL without a user name or password; with any other value, each batch goes to onError unsent. Default: https://api.vexo.co */
+  /** API base URL: an http or https URL without a user name or password; with any other value, each batch goes to onError unsent. Whitespace around it, and slashes at its end, are removed; one that's empty then selects the default. Default: https://api.vexo.co */
   host?: string
   /** Send a batch when this many messages are queued (1-500). Default: 100 */
   flushAt?: number
@@ -13,7 +13,7 @@ export interface VexoOptions {
   timeout?: number
   /** How long shutdown() keeps sending, in milliseconds; what is still queued then is dropped. Default: 10000 */
   shutdownTimeout?: number
-  /** Called with send failures and server-side drops. If it throws, or returns a promise that rejects, its error and the report it was handling are written with console.error, and sending goes on. Default: console.error */
+  /** Called with send failures and server-side drops. If it throws, or returns a promise that rejects, its error and the message of the report it was handling are written with console.error, and sending goes on. Default: console.error */
   onError?: (error: Error & { status?: number, batch?: object[], dropped?: { message: object, reason: string }[] }) => void
 }
 

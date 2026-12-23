@@ -3,10 +3,12 @@
 
 // The source of the package: ES module, Web APIs only, so it runs on Node.js, Deno, Bun, Cloudflare Workers, and
 // Vercel Edge. index.js is its CommonJS build (npm run build).
-const VERSION = '0.1.1' // the package.json version; a test keeps them equal
+const VERSION = '0.1.2' // the package.json version; a test keeps them equal
 const DEFAULT_HOST = 'https://api.vexo.co'
 // The server rejects a batch of more than 500 messages or a body over 5 MB.
 const MAX_BATCH_SIZE = 500
+// The longest a timer waits, in ms: one of 2 ** 31 ms or more (Infinity, say) fires at once.
+const MAX_DELAY = 2 ** 31 - 1
 const MAX_BODY_BYTES = 5 * 1024 * 1024
 const BATCH_ENVELOPE_BYTES = '{"batch":[]}'.length
 const encoder = new TextEncoder()
@@ -25,13 +27,18 @@ class Vexo {
       throw new Error('vexo: an API key is required')
     }
     this.apiKey = apiKey
-    this.host = (options.host || DEFAULT_HOST).replace(/\/+$/, '')
-    this.flushAt = Math.max(1, Math.min(options.flushAt ?? 100, MAX_BATCH_SIZE))
-    this.flushInterval = options.flushInterval ?? 10000
-    this.maxRetries = options.maxRetries ?? 3
-    this.maxQueueSize = options.maxQueueSize ?? 10000
-    this.timeout = options.timeout ?? 10000
-    this.shutdownTimeout = options.shutdownTimeout ?? 10000
+    // A host that's empty or only whitespace selects the default. Any other loses whitespace and slashes at its end, in
+    // any mix, as a .env file can leave them, which would land in the request's path; one of only slashes isn't a URL
+    // (SPEC W3). String(): a URL object, or another value with a string form, works.
+    const host = String(options.host || '').trim()
+    this.host = host ? host.replace(/[\s/]+$/, '') : DEFAULT_HOST
+    this.url = isHttpUrl(this.host) ? `${this.host}/v1/batch` : null // null: send() reports each batch
+    this.flushAt = Math.max(1, Math.min(numberOr(options.flushAt, 100), MAX_BATCH_SIZE))
+    this.flushInterval = Math.min(numberOr(options.flushInterval, 10000), MAX_DELAY)
+    this.maxRetries = numberOr(options.maxRetries, 3)
+    this.maxQueueSize = numberOr(options.maxQueueSize, 10000)
+    this.timeout = Math.min(numberOr(options.timeout, 10000), MAX_DELAY)
+    this.shutdownTimeout = Math.min(numberOr(options.shutdownTimeout, 10000), MAX_DELAY)
     this.onError = options.onError || ((error) => console.error(`[vexo] ${error.message}`))
 
     this.queue = []
@@ -111,11 +118,11 @@ class Vexo {
   // can't be read or converted, is dropped and reported to onError.
   enqueue (build) {
     if (this.closed) {
-      this.onError(new Error('vexo: the client is shut down; message dropped'))
+      this.notify(new Error('vexo: the client is shut down; message dropped'))
       return
     }
     if (this.queue.length >= this.maxQueueSize) {
-      this.onError(new Error('vexo: the queue is full; message dropped'))
+      this.notify(new Error('vexo: the queue is full; message dropped'))
       return
     }
     const entry = {}
@@ -123,19 +130,19 @@ class Vexo {
       entry.message = build()
       entry.message.messageId = entry.message.messageId ? String(entry.message.messageId) : randomUUID()
     } catch (error) {
-      this.onError(invalidMessage(error) ??
+      this.notify(invalidMessage(error) ??
         new Error(`vexo: message dropped, it can't be read or converted: ${thrownReason(error)}`))
       return
     }
     try {
       entry.json = JSON.stringify(entry.message, noSilentNull)
     } catch (error) {
-      this.onError(new Error(`vexo: message dropped, it can't be sent as JSON: ${thrownReason(error)}`))
+      this.notify(new Error(`vexo: message dropped, it can't be sent as JSON: ${thrownReason(error)}`))
       return
     }
     entry.bytes = encoder.encode(entry.json).length
     if (entry.bytes + BATCH_ENVELOPE_BYTES > MAX_BODY_BYTES) {
-      this.onError(new Error('vexo: message dropped, it is larger than 5 MB'))
+      this.notify(new Error('vexo: message dropped, it is larger than 5 MB'))
       return
     }
     this.queue.push(entry)
@@ -150,7 +157,7 @@ class Vexo {
         const dropped = this.queue.splice(0)
         const error = new Error(`vexo: shutdown deadline reached; ${dropped.length} message(s) dropped`)
         error.batch = dropped.map((entry) => entry.message)
-        this.onError(error)
+        this.notify(error)
         return
       }
       const batch = this.nextBatch()
@@ -158,7 +165,7 @@ class Vexo {
         await this.send(batch)
       } catch (error) {
         error.batch = batch.map((entry) => entry.message)
-        this.onError(error)
+        this.notify(error)
       }
     }
   }
@@ -177,11 +184,19 @@ class Vexo {
   // POST /v1/batch. Network errors, 429 and 5xx are retried with exponential backoff (or the server's Retry-After);
   // messages the server reports as failed are sent again the same way. Dropped messages are reported, not retried.
   async send (batch) {
+    // fetch() fails every batch to a host that isn't an http or https URL, or that holds a user name or password, as if
+    // the network were down, and answers 200 for a data: URL without sending anything (SPEC W3): report it at once.
+    if (!this.url) {
+      throw new Error('vexo: batch not sent: host must be an http or https URL without a user name or password; ' +
+        'check the host setting')
+    }
     const maxRetries = this.circuitOpen ? 0 : this.maxRetries
+    // What the last attempt failed with, if it failed as a whole: reported when the shutdown deadline ends the wait.
+    let lastError
     for (let attempt = 0; ; attempt++) {
       // A backoff wait that the shutdown deadline cut short ends the batch: no attempt starts after the deadline.
       if (attempt > 0 && this.deadlinePassed()) {
-        throw new Error('vexo: shutdown deadline reached before the batch was sent')
+        throw lastError ?? new Error('vexo: shutdown deadline reached before the batch was sent')
       }
       let response
       try {
@@ -191,12 +206,24 @@ class Vexo {
           this.circuitOpen = true
           throw error
         }
+        lastError = error
         await this.wait(backoff(attempt))
         continue
       }
       if (response.ok) {
+        const envelope = parseJson(response.text)
+        // The API's every answer is a JSON object with a success key. Any other body (a proxy's or a web server's page,
+        // say) came from something else, which may have passed the batch on: it's reported, not retried, and the
+        // circuit is left as it is (SPEC C27). An empty body (a 204, say) counts as delivered.
+        if (response.text !== '' && !(envelope && typeof envelope === 'object' && 'success' in envelope)) {
+          const error = new Error(`vexo: batch sent, but the HTTP ${response.status} response isn't the Vexo API's; ` +
+            'check the host setting')
+          error.status = response.status
+          throw error
+        }
         this.circuitOpen = false
-        const result = await responseData(response)
+        // A data that isn't an object counts as nothing dropped or failed (SPEC W6).
+        const result = envelope?.data && typeof envelope.data === 'object' ? envelope.data : {}
         this.report(batch, result.dropped, 'the server dropped')
         const failed = (result.failed || []).map(({ index }) => batch[index]).filter(Boolean)
         if (failed.length === 0) {
@@ -206,34 +233,58 @@ class Vexo {
           this.report(batch, result.failed, 'the server could not store')
           return
         }
-        batch = failed
+        // In place, so that a batch that fails later is reported with only the messages the API didn't confirm.
+        batch.splice(0, batch.length, ...failed)
+        lastError = undefined
         await this.wait(backoff(attempt))
         continue
       }
       const retryable = response.status === 429 || response.status >= 500
+      const location = response.headers.get('location')
+      const detail = response.status < 400
+        ? `the SDK doesn't follow redirects; check the host setting${location ? ` (Location: ${location})` : ''}`
+        : response.text
+      const error = new Error(`vexo: batch rejected with HTTP ${response.status}: ${detail}`)
+      error.status = response.status
       if (!retryable || attempt >= maxRetries || this.deadlinePassed()) {
         if (retryable) {
           this.circuitOpen = true
         }
-        const error = new Error(`vexo: batch rejected with HTTP ${response.status}: ${await response.text()}`)
-        error.status = response.status
         throw error
       }
+      lastError = error
       await this.wait(retryAfter(response) ?? backoff(attempt))
     }
   }
 
+  // Sends one request and reads its body, both within `timeout` ms and aborted at the shutdown deadline (SPEC C25).
+  // A 2xx whose body can't be read (it breaks off, times out, or the runtime rejects its encoding) throws and counts
+  // as a network error, because its lists of dropped and failed messages are lost: it is retried, or reported once
+  // the retries run out, though the API took it. A resent capture is stored once (SPEC A18), and a resent identify
+  // merges the same traits again. Any other status stands; if its body can't be read, with an empty body.
   async post (body) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(new Error('vexo: request timed out')), this.timeout)
     this.inflight.add(controller)
     try {
-      return await fetch(`${this.host}/v1/batch`, {
+      const response = await fetch(this.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Api-Key': this.apiKey, 'User-Agent': `vexo-node/${VERSION}` },
         body,
-        signal: controller.signal
+        signal: controller.signal,
+        // A redirect is reported, not followed (SPEC C26): fetch would resend the POST as a GET without its body
+        // after a 301, 302, or 303, and a 200 to that GET would count as delivered.
+        redirect: 'manual'
       })
+      let text = ''
+      try {
+        text = await response.text()
+      } catch (error) {
+        if (response.ok) {
+          throw new Error(`vexo: batch sent, but its HTTP ${response.status} response couldn't be read: ${error.message}`, { cause: error })
+        }
+      }
+      return { ok: response.ok, status: response.status, headers: response.headers, text }
     } finally {
       clearTimeout(timer)
       this.inflight.delete(controller)
@@ -244,7 +295,20 @@ class Vexo {
     if (results && results.length > 0) {
       const error = new Error(`vexo: ${what} ${results.length} message(s): ${results[0].reason}`)
       error.dropped = results.map(({ index, reason }) => ({ message: batch[index] && batch[index].message, reason }))
-      this.onError(error)
+      this.notify(error)
+    }
+  }
+
+  // Every report goes through here (SPEC C21). An onError that throws mustn't make capture() throw, or reject the
+  // send chain, which would stop every later flush and, unhandled, end the process; nor may an async one's
+  // rejection go unhandled: either is written to the console, with the report it was handling, which is lost otherwise.
+  notify (error) {
+    const written = (callbackError) =>
+      console.error('[vexo] onError threw:', callbackError, 'while reporting:', error.message)
+    try {
+      Promise.resolve(this.onError(error)).catch(written)
+    } catch (callbackError) {
+      written(callbackError)
     }
   }
 
@@ -350,13 +414,30 @@ function epochMillis (timestamp) {
   return typeof timestamp === 'number' ? Math.trunc(timestamp) : timestamp
 }
 
-// The envelope's data. A 2xx whose body isn't the envelope still means the API accepted the batch (SPEC W6).
-async function responseData (response) {
+// The body as JSON, or undefined when it isn't JSON.
+function parseJson (text) {
   try {
-    const data = (await response.json())?.data
-    return data && typeof data === 'object' ? data : {}
+    return JSON.parse(text)
   } catch {
-    return {}
+    return undefined
+  }
+}
+
+// A numeric option, or `fallback` when it's missing, blank, or not a number. Number() of an unset environment variable is
+// NaN, which makes every comparison false, so flush() would send empty batches, and a failing batch be retried, without
+// end; Number() of an empty one is 0, which would drop every capture as over the queue.
+function numberOr (value, fallback) {
+  const number = typeof value === 'string' && value.trim() === '' ? NaN : Number(value ?? fallback)
+  return Number.isNaN(number) ? fallback : number
+}
+
+// An http or https URL without a user name or password: Request() refuses a URL with either.
+function isHttpUrl (url) {
+  try {
+    const { protocol, username, password } = new URL(url)
+    return (protocol === 'http:' || protocol === 'https:') && !username && !password
+  } catch {
+    return false
   }
 }
 

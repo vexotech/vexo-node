@@ -1,6 +1,7 @@
-// Checks the SDK on each runtime: starts a mock of the capture API, runs the runtime's check, and expects the one
-// event it captures. Deno and Bun run from PATH when installed, otherwise in Docker; Workers and Vercel Edge run with
-// npx (wrangler, edge-runtime), no account needed.
+// Checks the SDK on each runtime: starts a mock of the capture API, runs the runtime's check, and expects the two
+// events it captures: the first answered with a redirect, which the SDK must not follow but report with its status,
+// and the second accepted. Deno and Bun run from PATH when installed, otherwise in Docker; Workers and Vercel Edge run
+// with npx (wrangler, edge-runtime), no account needed.
 //
 //   node runtimes/check.mjs node deno bun workerd workerd-nodejs-compat vercel-edge
 import { spawn, spawnSync } from 'node:child_process'
@@ -17,14 +18,25 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const runtimes = process.argv.slice(2)
 const dockerized = (runtime) => ['deno', 'bun'].includes(runtime) && !onPath(runtime)
 
-// The mock: records each batch and accepts every message.
+// The mock: records each batch, answers the first with a redirect, and accepts every later message. A runtime that
+// followed the redirect would send a GET.
 const batches = []
+let gets = 0
 const mock = createServer((req, res) => {
   let body = ''
   req.on('data', (chunk) => { body += chunk })
   req.on('end', () => {
+    if (req.method === 'GET') {
+      gets++
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ success: true, code: 200, message: null, data: { accepted: 1, dropped: [], failed: [] } }))
+    }
     const { batch } = JSON.parse(body)
     batches.push({ headers: req.headers, batch })
+    if (batches.length === 1) {
+      res.writeHead(301, { Location: '/v1/batch' })
+      return res.end()
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ success: true, code: 200, message: null, data: { accepted: batch.length, dropped: [], failed: [] } }))
   })
@@ -67,6 +79,7 @@ function plan (runtime) {
 
 async function check (runtime) {
   batches.length = 0
+  gets = 0
   const [command, args, label, serverPort] = plan(runtime)
   // A Workers or edge-runtime server (and its children) runs in its own process group, so it can be stopped.
   const child = spawn(command, args, { cwd: root, detached: serverPort !== undefined, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } })
@@ -84,12 +97,16 @@ async function check (runtime) {
     } else if (await Promise.race([exited.then(() => true), sleep(60000)]) !== true) {
       throw new Error('the process didn\'t exit on its own within 60 s (does a timer keep it alive?)')
     }
-    await until(30000, () => batches.length > 0, 'send the event')
-    const [{ headers, batch: [message] }] = batches
+    await until(30000, () => batches.length > 1, 'send both events')
+    const events = batches.map(({ batch }) => batch.map((m) => m.event).join())
+    assert(events.join() === 'redirect_check,runtime_check' && gets === 0,
+      `batches ${JSON.stringify(events)} and ${gets} GET(s): the SDK followed the redirect or retried it`)
+    const { headers, batch: [message] } = batches[1]
     assert(headers['user-agent'] === `vexo-node/${version}`, `User-Agent ${headers['user-agent']}`)
     assert(message.event === 'runtime_check' && Number.isInteger(message.timestamp) && /^[0-9a-f-]{36}$/.test(message.messageId),
       `message ${JSON.stringify(message)}`)
     assert(message.properties.runtime.startsWith(label), `expected the event from ${label}, got ${message.properties.runtime}`)
+    assert(message.properties.redirect === 301, `the SDK reported the redirect as ${JSON.stringify(message.properties.redirect)}, want status 301`)
     console.log(`PASS ${runtime.padEnd(22)} ${message.properties.runtime}`)
     return true
   } catch (error) {

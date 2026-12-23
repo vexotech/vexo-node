@@ -121,14 +121,16 @@ On a long-lived Deno or Bun server, use the client as you would on Node.js: the 
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `host` | `https://api.vexo.co` | API base URL. |
+| `host` | `https://api.vexo.co` | API base URL: an `http` or `https` URL without a user name or password. With any other value, each batch goes to `onError` without being sent. One that's empty or only whitespace selects the default; any other loses whitespace around it and slashes at its end. `fetch()` refuses some ports (6000, for example), so a `host` with one fails each request as a network error. |
 | `flushAt` | `100` | Send a batch when this many messages are queued (1 to 500). |
 | `flushInterval` | `10000` | Send whatever is queued every this many milliseconds. `0` turns the timer off, so messages go out only on `flushAt`, `flush()`, and `shutdown()`. |
 | `maxRetries` | `3` | Retries for network errors, `429`, and `5xx` responses. |
 | `maxQueueSize` | `10000` | Messages kept in memory; new messages are dropped once it's full. |
-| `timeout` | `10000` | Request timeout in milliseconds. |
+| `timeout` | `10000` | Request timeout in milliseconds, including reading the response. |
 | `shutdownTimeout` | `10000` | How long `shutdown()` keeps sending, in milliseconds. |
-| `onError` | `console.error` | Called with send failures and with messages the server dropped. |
+| `onError` | `console.error` | Called with send failures and with messages the server dropped. If it throws, or returns a promise that rejects, its error and the message of the report it was handling are written with `console.error`, and sending goes on. |
+
+A numeric option that's blank or isn't a number, such as an empty or unset environment variable, takes its default. `flushInterval`, `timeout`, and `shutdownTimeout` stop at 2147483647 ms, the longest a timer waits.
 
 ### `vexo.capture({ distinctId, event, properties?, timestamp?, messageId? })`
 
@@ -152,8 +154,8 @@ The client never throws from `capture()` or `identify()`. Failures go to `onErro
 
 - A `Date` in properties or traits is sent as an ISO 8601 string in UTC, such as `2026-11-07T12:00:00.000Z`, the form every Vexo SDK uses. A string with a lone UTF-16 surrogate is sent with the surrogate escaped, not dropped.
 - A message is dropped when you queue it, and reported, if `JSON.stringify` can't serialize it (for example, it has a `BigInt` property), if it's over 5 MB, or if a value in its `properties` or `traits` is `NaN` or `Infinity` or has a `toJSON()` that returns `null`, such as an invalid `Date` or an invalid dayjs, moment, or Luxon date (`JSON.stringify` would write these as `null`). The same happens to a message whose `timestamp` is `NaN` or an invalid `Date`, to one with a `distinctId`, `event`, or `messageId` that `String()` can't convert (for example, an object with a `null` prototype, which `querystring.parse()` and Express 5's `req.query` return), and to one with a getter or `toJSON()` that throws. The rest of the queue is unaffected. `undefined`, a function, or a symbol in an array, and a boxed `new Number(NaN)`, are still sent as `null`, as `JSON.stringify` writes them.
-- A batch that still fails after the retries, or that the API rejects with a `4xx`, arrives as an error with `status` and `batch` (the messages it held). After that, the next batches get a single attempt until a request succeeds, so an unreachable API doesn't hold up your process.
-- A message the API dropped (for example, properties over 64 KB) arrives as an error with `dropped`, a list of `{ message, reason }`. Messages the API reports as `failed` are retried, and reported the same way if they still fail.
+- A batch that still fails after the retries, or that the API rejects with a `3xx` or `4xx`, arrives as an error with `batch` (its messages that the API didn't confirm it stored: any that it dropped were reported before, with `dropped`) and, for a response other than `2xx`, `status`. After a `5xx`, a network error, or a `2xx` whose body breaks off, the API may have stored some of them; it stores a resent capture once. A `2xx` whose body can't be read (it breaks off, times out, or the runtime rejects its `Content-Encoding`) counts as a network error, because its lists of dropped and failed messages are lost; any other status whose body breaks off or times out is handled by its status. The client never follows a redirect, which could resend the batch as a `GET` without its body or to another address: a `3xx` isn't retried, and its message says to check `host`. A `2xx` whose body isn't the Vexo API's answer (a proxy's or web server's page, say) arrives the same way, with `status`, and isn't retried, since the batch may have arrived; a `2xx` with an empty body counts as delivered. After a network error, a `429`, or a `5xx` uses up a batch's retries, the next batches get a single attempt until a request succeeds, so an unreachable API doesn't hold up your process.
+- A message the API dropped (for example, properties over 64 KB) arrives as an error with `dropped`, a list of `{ message, reason }`. Messages the API reports as `failed` are retried, and reported the same way if they still fail. If the shutdown deadline ends the wait before their resend, they arrive in `batch` as not sent.
 - Messages still queued at the shutdown deadline arrive as one error with `batch`.
 
 Every message carries a `messageId`, so a retried batch is stored once.

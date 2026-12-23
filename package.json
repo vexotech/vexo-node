@@ -1,6 +1,6 @@
 {
   "name": "vexo-node",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Send server-side events and identifies to Vexo from Node.js, Deno, Bun, and edge runtimes.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -23,7 +23,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "pretest": "npm run build",
-    "test": "node --test",
+    "test": "node --require ./test/loopback-only.js --test",
     "prepack": "npm run build"
   },
   "keywords": [

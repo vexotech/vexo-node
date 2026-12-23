@@ -1,5 +1,5 @@
 export interface VexoOptions {
-  /** API base URL: an http or https URL, or the constructor throws. Default: https://api.vexo.co */
+  /** API base URL. Default: https://api.vexo.co */
   host?: string
   /** Send a batch when this many messages are queued (1-500). Default: 100 */
   flushAt?: number

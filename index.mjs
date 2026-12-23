@@ -110,11 +110,11 @@ export class Vexo {
   // can't be read or converted, is dropped and reported to onError.
   enqueue (build) {
     if (this.closed) {
-      this.onError(new Error('vexo: the client is shut down; message dropped'))
+      this.notify(new Error('vexo: the client is shut down; message dropped'))
       return
     }
     if (this.queue.length >= this.maxQueueSize) {
-      this.onError(new Error('vexo: the queue is full; message dropped'))
+      this.notify(new Error('vexo: the queue is full; message dropped'))
       return
     }
     const entry = {}
@@ -122,19 +122,19 @@ export class Vexo {
       entry.message = build()
       entry.message.messageId = entry.message.messageId ? String(entry.message.messageId) : randomUUID()
     } catch (error) {
-      this.onError(invalidMessage(error) ??
+      this.notify(invalidMessage(error) ??
         new Error(`vexo: message dropped, it can't be read or converted: ${thrownReason(error)}`))
       return
     }
     try {
       entry.json = JSON.stringify(entry.message, noSilentNull)
     } catch (error) {
-      this.onError(new Error(`vexo: message dropped, it can't be sent as JSON: ${thrownReason(error)}`))
+      this.notify(new Error(`vexo: message dropped, it can't be sent as JSON: ${thrownReason(error)}`))
       return
     }
     entry.bytes = encoder.encode(entry.json).length
     if (entry.bytes + BATCH_ENVELOPE_BYTES > MAX_BODY_BYTES) {
-      this.onError(new Error('vexo: message dropped, it is larger than 5 MB'))
+      this.notify(new Error('vexo: message dropped, it is larger than 5 MB'))
       return
     }
     this.queue.push(entry)
@@ -149,7 +149,7 @@ export class Vexo {
         const dropped = this.queue.splice(0)
         const error = new Error(`vexo: shutdown deadline reached; ${dropped.length} message(s) dropped`)
         error.batch = dropped.map((entry) => entry.message)
-        this.onError(error)
+        this.notify(error)
         return
       }
       const batch = this.nextBatch()
@@ -157,7 +157,7 @@ export class Vexo {
         await this.send(batch)
       } catch (error) {
         error.batch = batch.map((entry) => entry.message)
-        this.onError(error)
+        this.notify(error)
       }
     }
   }
@@ -276,8 +276,13 @@ export class Vexo {
     if (results && results.length > 0) {
       const error = new Error(`vexo: ${what} ${results.length} message(s): ${results[0].reason}`)
       error.dropped = results.map(({ index, reason }) => ({ message: batch[index] && batch[index].message, reason }))
-      this.onError(error)
+      this.notify(error)
     }
+  }
+
+  // Every report goes through here (SPEC C21).
+  notify (error) {
+    this.onError(error)
   }
 
   deadlinePassed () {

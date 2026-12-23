@@ -237,6 +237,15 @@ test('shutdown aborts a response body that stalls at shutdownTimeout', { timeout
   assert.equal(errors[0].message, 'vexo: batch sent, but its HTTP 200 response couldn\'t be read: vexo: shutdown deadline reached')
 })
 
+test('rejects a host that is not an http or https URL', () => {
+  for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://api.vexo.co', 'https://']) {
+    assert.throws(() => new Vexo('key', { host }), { message: `vexo: host must be an http or https URL, got ${JSON.stringify(host)}` })
+  }
+  for (const host of ['https://api.vexo.co', 'http://127.0.0.1:8080/', 'https://example.com/vexo']) {
+    new Vexo('key', { host, flushInterval: 0 }) // eslint-disable-line no-new
+  }
+})
+
 test('the ES module entry exports the same client as the CommonJS build', async () => {
   const esm = await import('../index.mjs')
   assert.deepEqual(Object.getOwnPropertyNames(esm.Vexo.prototype), Object.getOwnPropertyNames(Vexo.prototype))

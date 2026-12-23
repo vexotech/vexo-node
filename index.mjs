@@ -23,6 +23,14 @@ export class Vexo {
     }
     this.apiKey = apiKey
     this.host = (options.host || DEFAULT_HOST).replace(/\/+$/, '')
+    // A host that isn't a URL would fail every request as if the network were down (SPEC W3), so fail here instead.
+    let protocol
+    try {
+      protocol = new URL(this.host).protocol
+    } catch {}
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      throw new Error(`vexo: host must be an http or https URL, got ${JSON.stringify(options.host)}`)
+    }
     this.flushAt = Math.max(1, Math.min(options.flushAt ?? 100, MAX_BATCH_SIZE))
     this.flushInterval = options.flushInterval ?? 10000
     this.maxRetries = options.maxRetries ?? 3

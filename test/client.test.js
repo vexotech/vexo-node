@@ -20,7 +20,7 @@ async function fakeApi (responses = []) {
       const accepted = requests.at(-1).body.batch.length
       if (next.breakOff || next.stall) {
         // The status line and part of the body; then the connection closes, or stays open with nothing more.
-        res.writeHead(next.status, { 'Content-Type': 'application/json', 'Content-Length': '100' })
+        res.writeHead(next.status, { 'Content-Type': 'application/json', 'Content-Length': '100', ...next.headers })
         res.write('{"success":')
         if (next.breakOff) {
           // After a pause, so that fetch() has resolved with the headers before the body breaks off.
@@ -140,6 +140,20 @@ test('times out a response body that stalls and sends the batch again', { timeou
   assert.ok(api.requests.length >= 2)
   assert.equal(api.requests.at(-1).body.batch[0].messageId, api.requests[0].body.batch[0].messageId)
   assert.deepEqual(errors, [])
+})
+
+test('reports a 5xx whose body times out with its status', { timeout: 10000 }, async (t) => {
+  const api = await fakeApi([{ status: 503, stall: true, headers: { 'Retry-After': '0' } }])
+  t.after(api.close)
+  const { vexo, errors } = client(api.host, { timeout: 300, maxRetries: 0 })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.shutdown()
+
+  assert.equal(api.requests.length, 1)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].status, 503)
+  assert.equal(errors[0].message, 'vexo: batch rejected with HTTP 503: ')
 })
 
 test('shutdown aborts a response body that stalls at shutdownTimeout', { timeout: 10000 }, async (t) => {

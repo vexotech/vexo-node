@@ -206,7 +206,7 @@ class Vexo {
           this.report(batch, result.failed, 'the server could not store')
           return
         }
-        // In place, so that a batch that fails later is reported with only the messages still unsent.
+        // In place, so that a batch that fails later is reported with only the messages the API didn't confirm.
         batch.splice(0, batch.length, ...failed)
         await this.wait(backoff(attempt))
         continue
@@ -224,10 +224,11 @@ class Vexo {
     }
   }
 
-  // Sends one request and reads its body, both within `timeout` ms and aborted at the shutdown deadline. A 2xx whose
-  // body can't be read (it breaks off, times out, or can't be decoded) throws and counts as a network error, because its lists of dropped and failed messages are lost: it
-  // is retried, or reported once the retries run out, though the API took it. A resent capture is stored once (SPEC
-  // A18), and a resent identify merges the same traits again. Any other status stands, with an empty body.
+  // Sends one request and reads its body, both within `timeout` ms and aborted at the shutdown deadline (SPEC C25).
+  // A 2xx whose body can't be read (it breaks off, times out, or can't be decoded) throws and counts as a network
+  // error, because its lists of dropped and failed messages are lost: it is retried, or reported once the retries
+  // run out, though the API took it. A resent capture is stored once (SPEC A18), and a resent identify merges the
+  // same traits again. Any other status stands; if its body can't be read, with an empty body.
   async post (body) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(new Error('vexo: request timed out')), this.timeout)

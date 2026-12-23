@@ -26,6 +26,7 @@ class Vexo {
     }
     this.apiKey = apiKey
     this.host = (options.host || DEFAULT_HOST).replace(/\/+$/, '')
+    this.url = `${this.host}/v1/batch`
     this.flushAt = Math.max(1, Math.min(options.flushAt ?? 100, MAX_BATCH_SIZE))
     this.flushInterval = options.flushInterval ?? 10000
     this.maxRetries = options.maxRetries ?? 3
@@ -179,7 +180,7 @@ class Vexo {
   async send (batch) {
     // A host that fetch() can't request would fail every batch as if the network were down (SPEC W3): report it at
     // once. Both strings, because the URL parser drops spaces around the host that fetch() then finds in the path.
-    if (!isHttpUrl(this.host) || !isHttpUrl(`${this.host}/v1/batch`)) {
+    if (!isHttpUrl(this.host) || !isHttpUrl(this.url)) {
       throw new Error('vexo: batch not sent: host must be an http or https URL; check the host setting')
     }
     const maxRetries = this.circuitOpen ? 0 : this.maxRetries
@@ -248,7 +249,7 @@ class Vexo {
     const timer = setTimeout(() => controller.abort(new Error('vexo: request timed out')), this.timeout)
     this.inflight.add(controller)
     try {
-      const response = await fetch(`${this.host}/v1/batch`, {
+      const response = await fetch(this.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Api-Key': this.apiKey, 'User-Agent': `vexo-node/${VERSION}` },
         body,

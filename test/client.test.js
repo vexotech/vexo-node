@@ -243,8 +243,9 @@ test('reports each batch at once, without a request, when the host is not an htt
   let requests = 0
   globalThis.fetch = (...args) => { requests++; return realFetch(...args) }
   t.after(() => { globalThis.fetch = realFetch })
-  for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://127.0.0.1:9', 'https://', 'http://127.0.0.1:99999',
-    'http://user:secret@127.0.0.1:9', 'http://user@127.0.0.1:9', 'http://:secret@127.0.0.1:9']) {
+  // data: is answered with 200 by fetch() itself, so each batch counted as delivered.
+  for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://127.0.0.1:9', 'data:,', 'https://',
+    'http://127.0.0.1:99999', 'http://user:secret@127.0.0.1:9', 'http://user@127.0.0.1:9', 'http://:secret@127.0.0.1:9']) {
     const errors = []
     const vexo = new Vexo('key', { host, flushInterval: 0, maxRetries: 1, onError: (error) => errors.push(error) })
     for (const event of ['a', 'b']) {

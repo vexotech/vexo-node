@@ -179,8 +179,8 @@ class Vexo {
   // POST /v1/batch. Network errors, 429 and 5xx are retried with exponential backoff (or the server's Retry-After);
   // messages the server reports as failed are sent again the same way. Dropped messages are reported, not retried.
   async send (batch) {
-    // A host that isn't an http or https URL, or that holds a user name or password, which fetch() refuses, would fail
-    // every batch as if the network were down (SPEC W3): report it at once.
+    // fetch() fails every batch to a host that isn't an http or https URL, or that holds a user name or password, as if
+    // the network were down, and answers 200 for a data: URL without sending anything (SPEC W3): report it at once.
     if (!this.url) {
       throw new Error('vexo: batch not sent: host must be an http or https URL without a user name or password; ' +
         'check the host setting')

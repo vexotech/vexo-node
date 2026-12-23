@@ -396,18 +396,20 @@ test('sends to an https host, the default one included', async (t) => {
   assert.deepEqual(errors, [])
 })
 
-test('strips whitespace and trailing slashes around the host, in any mix, and takes a URL object', async (t) => {
-  // As a .env file can leave it. A space left at the end would otherwise land in the path.
+test('strips whitespace and trailing slashes around the host, in any mix, and does not throw for a host that is not a string', async (t) => {
+  // As a .env file can leave it. A space left at the end would otherwise land in the path. A byte order mark, as
+  // readFileSync leaves from a file that starts with one, is whitespace the URL parser doesn't strip.
   const api = await fakeApi()
   t.after(api.close)
-  for (const host of [` ${api.host}/ \n`, `${api.host} /`, new URL(api.host)]) {
+  // new URL(): a host that isn't a string, which the constructor passes to String().
+  for (const host of [` ${api.host}/ \n`, `${api.host} /`, `\uFEFF${api.host}`, new URL(api.host)]) {
     const { vexo, errors } = client(host)
     vexo.capture({ distinctId: 'u', event: 'a' })
     await vexo.shutdown()
     assert.deepEqual(errors, [], String(host))
   }
 
-  assert.deepEqual(api.requests.map((request) => request.url), ['/v1/batch', '/v1/batch', '/v1/batch'])
+  assert.deepEqual(api.requests.map((request) => request.url), ['/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch'])
 })
 
 test('takes a host that is empty once trimmed as the default host', async (t) => {

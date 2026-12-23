@@ -14,6 +14,7 @@ export interface VexoOptions {
   /** How long shutdown() keeps sending, in milliseconds; what is still queued then is dropped. Default: 10000 */
   shutdownTimeout?: number
   /** Called with send failures and server-side drops. Default: console.error */
+  /** Called with send failures and dropped messages. If it throws, the error is written with console.error, and sending goes on. */
   onError?: (error: Error & { status?: number, batch?: object[], dropped?: { message: object, reason: string }[] }) => void
 }
 

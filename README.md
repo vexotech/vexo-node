@@ -128,7 +128,7 @@ On a long-lived Deno or Bun server, use the client as you would on Node.js: the 
 | `maxQueueSize` | `10000` | Messages kept in memory; new messages are dropped once it's full. |
 | `timeout` | `10000` | Request timeout in milliseconds, including reading the response. |
 | `shutdownTimeout` | `10000` | How long `shutdown()` keeps sending, in milliseconds. |
-| `onError` | `console.error` | Called with send failures and with messages the server dropped. |
+| `onError` | `console.error` | Called with send failures and with messages the server dropped. If it throws, the error is written with `console.error`, and sending goes on. |
 
 ### `vexo.capture({ distinctId, event, properties?, timestamp?, messageId? })`
 

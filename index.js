@@ -283,9 +283,14 @@ class Vexo {
     }
   }
 
-  // Every report goes through here (SPEC C21).
+  // Every report goes through here (SPEC C21). An onError that throws mustn't make capture() throw, or reject the
+  // send chain, which would stop every later flush and, unhandled, end the process: it's written to the console.
   notify (error) {
-    this.onError(error)
+    try {
+      this.onError(error)
+    } catch (callbackError) {
+      console.error('[vexo] onError threw:', callbackError)
+    }
   }
 
   deadlinePassed () {

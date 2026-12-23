@@ -262,6 +262,35 @@ test('reports each batch at once, without a request, when the host is not an htt
   assert.equal(requests, 0)
 })
 
+test('keeps sending, and capture() still returns, when onError throws', async (t) => {
+  const api = await fakeApi([{ status: 400, body: { success: false, message: 'bad batch' } }])
+  t.after(api.close)
+  const logged = []
+  const consoleError = console.error
+  console.error = (...args) => logged.push(args)
+  t.after(() => { console.error = consoleError })
+  const vexo = new Vexo('test-key', {
+    host: api.host,
+    flushInterval: 0,
+    maxQueueSize: 1,
+    onError: (error) => { throw new Error(`callback failed on: ${error.message}`) }
+  })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  vexo.capture({ distinctId: 'u', event: 'full' }) // reported from capture() itself: the queue holds one message
+  await vexo.flush() // the 400 is reported from the send
+  vexo.capture({ distinctId: 'u', event: 'b' })
+  await vexo.flush()
+
+  assert.deepEqual(api.requests.map((request) => request.body.batch.map((m) => m.event)), [['a'], ['b']])
+  // Each failure is written once, with the callback's error and its stack.
+  assert.deepEqual(logged.map(([message, error]) => [message, error.message]), [
+    ['[vexo] onError threw:', 'callback failed on: vexo: the queue is full; message dropped'],
+    ['[vexo] onError threw:', 'callback failed on: vexo: batch rejected with HTTP 400: {"success":false,"message":"bad batch"}']
+  ])
+  assert.ok(logged.every(([, error]) => error.stack))
+})
+
 test('strips whitespace around the host', async (t) => {
   // As a .env file can leave it. The space after the slash would otherwise land in the path.
   const api = await fakeApi()

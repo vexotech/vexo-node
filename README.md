@@ -121,7 +121,7 @@ On a long-lived Deno or Bun server, use the client as you would on Node.js: the 
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `host` | `https://api.vexo.co` | API base URL. |
+| `host` | `https://api.vexo.co` | API base URL: an `http` or `https` URL. With any other value, each batch goes to `onError` without being sent. |
 | `flushAt` | `100` | Send a batch when this many messages are queued (1 to 500). |
 | `flushInterval` | `10000` | Send whatever is queued every this many milliseconds. `0` turns the timer off, so messages go out only on `flushAt`, `flush()`, and `shutdown()`. |
 | `maxRetries` | `3` | Retries for network errors, `429`, and `5xx` responses. |

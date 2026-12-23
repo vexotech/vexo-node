@@ -237,6 +237,28 @@ test('shutdown aborts a response body that stalls at shutdownTimeout', { timeout
   assert.equal(errors[0].message, 'vexo: batch sent, but its HTTP 200 response couldn\'t be read: vexo: shutdown deadline reached')
 })
 
+test('reports each batch at once, without a request, when the host is not an http or https URL', async (t) => {
+  const realFetch = globalThis.fetch
+  let requests = 0
+  globalThis.fetch = (...args) => { requests++; return realFetch(...args) }
+  t.after(() => { globalThis.fetch = realFetch })
+  for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://127.0.0.1:9', 'https://']) {
+    const errors = []
+    const vexo = new Vexo('key', { host, flushInterval: 0, maxRetries: 1, onError: (error) => errors.push(error) })
+    for (const event of ['a', 'b']) {
+      vexo.capture({ distinctId: 'u', event })
+      await vexo.flush()
+    }
+
+    // No retry and no circuit: each batch is reported once, with a message that points at the host setting.
+    const message = `vexo: batch not sent: host must be an http or https URL, got ${JSON.stringify(vexo.host)}; check the host setting`
+    assert.deepEqual(errors.map((error) => [error.message, error.status, error.batch.map((m) => m.event)]),
+      [[message, undefined, ['a']], [message, undefined, ['b']]])
+    assert.equal(vexo.circuitOpen, false)
+  }
+  assert.equal(requests, 0)
+})
+
 test('the ES module entry exports the same client as the CommonJS build', async () => {
   const esm = await import('../index.mjs')
   assert.deepEqual(Object.getOwnPropertyNames(esm.Vexo.prototype), Object.getOwnPropertyNames(Vexo.prototype))

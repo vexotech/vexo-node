@@ -174,6 +174,10 @@ export class Vexo {
   // POST /v1/batch. Network errors, 429 and 5xx are retried with exponential backoff (or the server's Retry-After);
   // messages the server reports as failed are sent again the same way. Dropped messages are reported, not retried.
   async send (batch) {
+    // A host that isn't a URL would fail every request as if the network were down (SPEC W3): report it at once.
+    if (!isHttpUrl(this.host)) {
+      throw new Error(`vexo: batch not sent: host must be an http or https URL, got ${JSON.stringify(this.host)}; check the host setting`)
+    }
     const maxRetries = this.circuitOpen ? 0 : this.maxRetries
     // What the last attempt failed with, if it failed as a whole: reported when the shutdown deadline ends the wait.
     let lastError
@@ -381,6 +385,14 @@ function responseData (text) {
     return data && typeof data === 'object' ? data : {}
   } catch {
     return {}
+  }
+}
+
+function isHttpUrl (url) {
+  try {
+    return ['http:', 'https:'].includes(new URL(url).protocol)
+  } catch {
+    return false
   }
 }
 

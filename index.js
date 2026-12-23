@@ -216,7 +216,11 @@ class Vexo {
         continue
       }
       const retryable = response.status === 429 || response.status >= 500
-      const error = new Error(`vexo: batch rejected with HTTP ${response.status}: ${response.text}`)
+      const location = response.headers.get('location')
+      const detail = response.status < 400
+        ? `the SDK doesn't follow redirects; check the host setting${location ? ` (Location: ${location})` : ''}`
+        : response.text
+      const error = new Error(`vexo: batch rejected with HTTP ${response.status}: ${detail}`)
       error.status = response.status
       if (!retryable || attempt >= maxRetries || this.deadlinePassed()) {
         if (retryable) {
@@ -243,7 +247,10 @@ class Vexo {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Api-Key': this.apiKey, 'User-Agent': `vexo-node/${VERSION}` },
         body,
-        signal: controller.signal
+        signal: controller.signal,
+        // A redirect is reported, not followed (SPEC C26): fetch would resend the POST as a GET without its body
+        // after a 301, 302, or 303, and a 200 to that GET would count as delivered.
+        redirect: 'manual'
       })
       let text = ''
       try {

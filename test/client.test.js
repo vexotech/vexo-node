@@ -15,6 +15,12 @@ async function fakeApi (responses = []) {
     let body = ''
     req.on('data', (chunk) => { body += chunk })
     req.on('end', () => {
+      // Answer a GET as if it delivered the batch, as a server that a redirect points at might.
+      if (req.method === 'GET') {
+        requests.push({ method: req.method, url: req.url })
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        return res.end(JSON.stringify({ success: true, code: 200, data: { accepted: 1, dropped: [] } }))
+      }
       requests.push({ method: req.method, url: req.url, headers: req.headers, body: JSON.parse(body) })
       const next = responses.shift() || { status: 200 }
       const accepted = requests.at(-1).body.batch.length
@@ -183,6 +189,27 @@ test('reports what the last attempt failed with when the shutdown deadline ends 
     assert.match(errors[0].message, message)
     assert.equal(errors[0].status, status)
     assert.equal(errors[0].batch.length, 1)
+  }
+})
+
+test('does not follow a redirect, and reports it once without opening the circuit', async (t) => {
+  for (const status of [301, 308]) {
+    const api = await fakeApi([{ status, headers: { Location: '/v1/batch' } }, { status: 500, headers: { 'Retry-After': '0' } }])
+    t.after(api.close)
+    const { vexo, errors } = client(api.host)
+
+    vexo.capture({ distinctId: 'u', event: 'moved' })
+    await vexo.flush()
+    vexo.capture({ distinctId: 'u', event: 'next' })
+    await vexo.flush()
+
+    // The redirect isn't followed or retried, and "next" still gets its retry after the 500.
+    assert.deepEqual(api.requests.map((r) => r.body?.batch[0].event ?? r.method), ['moved', 'next', 'next'])
+    assert.equal(errors.length, 1)
+    assert.equal(errors[0].status, status)
+    assert.equal(errors[0].message,
+      `vexo: batch rejected with HTTP ${status}: the SDK doesn't follow redirects; check the host setting (Location: /v1/batch)`)
+    assert.deepEqual(errors[0].batch.map((m) => m.event), ['moved'])
   }
 })
 

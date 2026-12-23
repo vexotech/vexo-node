@@ -8,9 +8,13 @@ export default {
     if (url.pathname !== '/capture') {
       return new Response('ready')
     }
-    const vexo = new Vexo('test-key', { host: url.searchParams.get('host'), flushInterval: 0 })
-    vexo.capture({ distinctId: 'runtime-check', event: 'runtime_check', properties: { runtime: navigator.userAgent } })
-    ctx.waitUntil(vexo.shutdown())
+    const vexo = new Vexo('test-key', { host: url.searchParams.get('host'), flushInterval: 0, onError: () => {} })
+    // The mock redirects the first batch.
+    vexo.capture({ distinctId: 'runtime-check', event: 'redirect_check' })
+    ctx.waitUntil(vexo.flush().then(() => {
+      vexo.capture({ distinctId: 'runtime-check', event: 'runtime_check', properties: { runtime: navigator.userAgent } })
+      return vexo.shutdown()
+    }))
     return new Response('ok')
   }
 }

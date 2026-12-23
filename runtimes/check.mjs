@@ -1,6 +1,7 @@
 // Checks the SDK on each runtime: starts a mock of the capture API, runs the runtime's check, and expects the two
-// events it captures: the first answered with a redirect, which the SDK must not follow, and the second accepted. Deno and Bun run from PATH when installed, otherwise in Docker; Workers and Vercel Edge run with
-// npx (wrangler, edge-runtime), no account needed.
+// events it captures: the first answered with a redirect, which the SDK must not follow but report with its status,
+// and the second accepted. Deno and Bun run from PATH when installed, otherwise in Docker; Workers and Vercel Edge run
+// with npx (wrangler, edge-runtime), no account needed.
 //
 //   node runtimes/check.mjs node deno bun workerd workerd-nodejs-compat vercel-edge
 import { spawn, spawnSync } from 'node:child_process'
@@ -105,6 +106,7 @@ async function check (runtime) {
     assert(message.event === 'runtime_check' && Number.isInteger(message.timestamp) && /^[0-9a-f-]{36}$/.test(message.messageId),
       `message ${JSON.stringify(message)}`)
     assert(message.properties.runtime.startsWith(label), `expected the event from ${label}, got ${message.properties.runtime}`)
+    assert(message.properties.redirect === 301, `the SDK reported the redirect as ${JSON.stringify(message.properties.redirect)}, want status 301`)
     console.log(`PASS ${runtime.padEnd(22)} ${message.properties.runtime}`)
     return true
   } catch (error) {

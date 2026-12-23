@@ -8,11 +8,13 @@ export default {
     if (url.pathname !== '/capture') {
       return new Response('ready')
     }
-    const vexo = new Vexo('test-key', { host: url.searchParams.get('host'), flushInterval: 0, onError: () => {} })
-    // The mock redirects the first batch.
+    let redirect
+    const onError = (error) => { redirect ??= error.status ?? error.message }
+    const vexo = new Vexo('test-key', { host: url.searchParams.get('host'), flushInterval: 0, onError })
+    // The mock redirects the first batch; the second carries the status onError got for it.
     vexo.capture({ distinctId: 'runtime-check', event: 'redirect_check' })
     ctx.waitUntil(vexo.flush().then(() => {
-      vexo.capture({ distinctId: 'runtime-check', event: 'runtime_check', properties: { runtime: navigator.userAgent } })
+      vexo.capture({ distinctId: 'runtime-check', event: 'runtime_check', properties: { runtime: navigator.userAgent, redirect } })
       return vexo.shutdown()
     }))
     return new Response('ok')

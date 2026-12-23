@@ -192,24 +192,34 @@ test('reports what the last attempt failed with when the shutdown deadline ends 
   }
 })
 
-test('does not follow a redirect, and reports it once without opening the circuit', async (t) => {
-  for (const status of [301, 308]) {
-    const api = await fakeApi([{ status, headers: { Location: '/v1/batch' } }, { status: 500, headers: { 'Retry-After': '0' } }])
+test('does not follow a redirect, and reports it once without changing the circuit', async (t) => {
+  const message = (status) => `vexo: batch rejected with HTTP ${status}: the SDK doesn't follow redirects; check the host setting`
+  const at = { Location: '/v1/batch' }
+  for (const [response, location] of [
+    [{ status: 301, headers: at }, ' (Location: /v1/batch)'],
+    [{ status: 308, headers: at }, ' (Location: /v1/batch)'],
+    [{ status: 302 }, ''],
+    [{ status: 301, headers: { Location: 'http://[::1' } }, ' (Location: http://[::1)'],
+    [{ status: 307, headers: at, breakOff: true }, ' (Location: /v1/batch)']
+  ]) {
+    const retry = { status: 500, headers: { 'Retry-After': '0' } }
+    const api = await fakeApi([response, retry, retry, response, retry])
     t.after(api.close)
-    const { vexo, errors } = client(api.host)
+    const { vexo, errors } = client(api.host, { maxRetries: 1 })
 
-    vexo.capture({ distinctId: 'u', event: 'moved' })
-    await vexo.flush()
-    vexo.capture({ distinctId: 'u', event: 'next' })
-    await vexo.flush()
+    for (const event of ['moved', 'next', 'again', 'last']) {
+      vexo.capture({ distinctId: 'u', event })
+      await vexo.flush()
+    }
 
-    // The redirect isn't followed or retried, and "next" still gets its retry after the 500.
-    assert.deepEqual(api.requests.map((r) => r.body?.batch[0].event ?? r.method), ['moved', 'next', 'next'])
-    assert.equal(errors.length, 1)
-    assert.equal(errors[0].status, status)
-    assert.equal(errors[0].message,
-      `vexo: batch rejected with HTTP ${status}: the SDK doesn't follow redirects; check the host setting (Location: /v1/batch)`)
-    assert.deepEqual(errors[0].batch.map((m) => m.event), ['moved'])
+    // Each redirect is reported, not followed or retried. It doesn't open the circuit: "next" still gets its retry,
+    // and uses it up. Nor does it close the circuit "next" opened: "last" gets a single attempt.
+    assert.deepEqual(api.requests.map((r) => r.body?.batch[0].event ?? r.method), ['moved', 'next', 'next', 'again', 'last'])
+    assert.deepEqual(errors.map((e) => e.status), [response.status, 500, response.status, 500])
+    for (const [error, event] of [[errors[0], 'moved'], [errors[2], 'again']]) {
+      assert.equal(error.message, message(response.status) + location)
+      assert.deepEqual(error.batch.map((m) => m.event), [event])
+    }
   }
 })
 

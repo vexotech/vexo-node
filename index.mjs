@@ -205,8 +205,17 @@ export class Vexo {
         continue
       }
       if (response.ok) {
-        this.circuitOpen = false
         const envelope = parseJson(response.text)
+        // The API's every answer is a JSON object with a success key. Any other body (a proxy's or a web server's page,
+        // say) came from something else, which may have passed the batch on: it's reported, not retried, and the
+        // circuit is left as it is (SPEC C27). An empty body (a 204, say) counts as delivered.
+        if (response.text !== '' && !(envelope && typeof envelope === 'object' && 'success' in envelope)) {
+          const error = new Error(`vexo: batch sent, but the HTTP ${response.status} response isn't the Vexo API's; ` +
+            'check the host setting')
+          error.status = response.status
+          throw error
+        }
+        this.circuitOpen = false
         // A data that isn't an object counts as nothing dropped or failed (SPEC W6).
         const result = envelope?.data && typeof envelope.data === 'object' ? envelope.data : {}
         this.report(batch, result.dropped, 'the server dropped')
@@ -399,8 +408,7 @@ function epochMillis (timestamp) {
   return typeof timestamp === 'number' ? Math.trunc(timestamp) : timestamp
 }
 
-// The body as JSON, or undefined when it isn't JSON. A 2xx whose body isn't the envelope still means the API accepted
-// the batch (SPEC W6).
+// The body as JSON, or undefined when it isn't JSON.
 function parseJson (text) {
   try {
     return JSON.parse(text)

@@ -95,8 +95,34 @@ test('sends timestamps as integer epoch ms and a caller\'s messageId unchanged',
   assert.match(number.messageId, /^[0-9a-f-]{36}$/)
 })
 
-test('counts a 2xx it cannot parse as accepted', async (t) => {
-  const api = await fakeApi([{ status: 200, raw: '<html>ok</html>' }])
+test('reports a 2xx whose body is not the API\'s, once, without changing the circuit', async (t) => {
+  // A proxy's or a web server's page may have passed the batch on: it's reported, not retried, and the circuit is left
+  // as it is (SPEC C27). The API's every answer is a JSON object with a success key.
+  const message = 'vexo: batch sent, but the HTTP 200 response isn\'t the Vexo API\'s; check the host setting'
+  for (const raw of ['<html>ok</html>', '[]', 'null', '{"data":{}}', Buffer.from([0xff])]) {
+    const retry = { status: 500, headers: { 'Retry-After': '0' } }
+    const page = { status: 200, raw }
+    const api = await fakeApi([page, retry, retry, page, retry, { status: 204, raw: '' }])
+    const { vexo, errors } = client(api.host, { maxRetries: 1 })
+    for (const event of ['page', 'next', 'again', 'last', 'empty']) {
+      vexo.capture({ distinctId: 'u', event })
+      await vexo.flush()
+    }
+    await vexo.shutdown()
+    await api.close()
+
+    // The page isn't retried. It doesn't open the circuit: "next" still gets its retry, and uses it up. Nor does it
+    // close the circuit "next" opened: "last" gets a single attempt. A 204 counts as delivered.
+    assert.deepEqual(api.requests.map((request) => request.body.batch[0].event),
+      ['page', 'next', 'next', 'again', 'last', 'empty'], String(raw))
+    assert.deepEqual(errors.map((error) => error.status), [200, 500, 200, 500], String(raw))
+    assert.deepEqual([errors[0].message, errors[2].message, errors[0].batch.length], [message, message, 1])
+  }
+})
+
+test('counts an envelope whose data is not an object as delivered', async (t) => {
+  // SPEC W6: nothing dropped or failed.
+  const api = await fakeApi([{ status: 200, raw: '{"success":true,"data":"OK"}' }])
   t.after(api.close)
   const { vexo, errors } = client(api.host)
 
@@ -383,7 +409,7 @@ test('sends to an https host, the default one included', async (t) => {
   // fetch() is stubbed: nothing leaves the process.
   const realFetch = globalThis.fetch
   const urls = []
-  globalThis.fetch = async (url) => { urls.push(url); return new Response('{}', { status: 200 }) }
+  globalThis.fetch = async (url) => { urls.push(url); return new Response('{"success":true}', { status: 200 }) }
   t.after(() => { globalThis.fetch = realFetch })
   const errors = []
   for (const options of [{}, { host: 'https://example.test/' }]) {
@@ -433,7 +459,7 @@ test('takes a host that is empty once trimmed as the default host', async (t) =>
   // An unset VEXO_HOST= line in a .env file, say. fetch() is stubbed: nothing leaves the process.
   const realFetch = globalThis.fetch
   const urls = []
-  globalThis.fetch = async (url) => { urls.push(url); return new Response('{}', { status: 200 }) }
+  globalThis.fetch = async (url) => { urls.push(url); return new Response('{"success":true}', { status: 200 }) }
   t.after(() => { globalThis.fetch = realFetch })
   const errors = []
   const vexo = new Vexo('key', { host: ' \n', flushInterval: 0, onError: (error) => errors.push(error) })

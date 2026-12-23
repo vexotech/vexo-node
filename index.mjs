@@ -206,7 +206,9 @@ export class Vexo {
       }
       if (response.ok) {
         this.circuitOpen = false
-        const result = responseData(response.text)
+        const envelope = parseJson(response.text)
+        // A data that isn't an object counts as nothing dropped or failed (SPEC W6).
+        const result = envelope?.data && typeof envelope.data === 'object' ? envelope.data : {}
         this.report(batch, result.dropped, 'the server dropped')
         const failed = (result.failed || []).map(({ index }) => batch[index]).filter(Boolean)
         if (failed.length === 0) {
@@ -397,17 +399,16 @@ function epochMillis (timestamp) {
   return typeof timestamp === 'number' ? Math.trunc(timestamp) : timestamp
 }
 
-// The envelope's data. A 2xx whose body isn't the envelope still means the API accepted the batch (SPEC W6).
-function responseData (text) {
+// The body as JSON, or undefined when it isn't JSON. A 2xx whose body isn't the envelope still means the API accepted
+// the batch (SPEC W6).
+function parseJson (text) {
   try {
-    const data = JSON.parse(text)?.data
-    return data && typeof data === 'object' ? data : {}
+    return JSON.parse(text)
   } catch {
-    return {}
+    return undefined
   }
 }
 
-// An http or https URL without a user name or password, which Request() refuses.
 // A numeric option, or `fallback` when it's missing or not a number: Number() of an unset environment variable is NaN,
 // which makes every comparison false, so flush() would send empty batches, and a failing batch be retried, without end.
 function numberOr (value, fallback) {
@@ -415,6 +416,7 @@ function numberOr (value, fallback) {
   return Number.isNaN(number) ? fallback : number
 }
 
+// An http or https URL without a user name or password, which Request() refuses.
 function isHttpUrl (url) {
   try {
     const { protocol, username, password } = new URL(url)

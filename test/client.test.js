@@ -145,7 +145,8 @@ test('times out a response body that stalls and sends the batch again', { timeou
 test('reports a 5xx whose body times out with its status', { timeout: 10000 }, async (t) => {
   const api = await fakeApi([{ status: 503, stall: true, headers: { 'Retry-After': '0' } }])
   t.after(api.close)
-  const { vexo, errors } = client(api.host, { timeout: 300, maxRetries: 0 })
+  // A timeout well above the time the headers take on a loaded machine.
+  const { vexo, errors } = client(api.host, { timeout: 1000, maxRetries: 0 })
 
   vexo.capture({ distinctId: 'u', event: 'a' })
   await vexo.shutdown()
@@ -154,6 +155,35 @@ test('reports a 5xx whose body times out with its status', { timeout: 10000 }, a
   assert.equal(errors.length, 1)
   assert.equal(errors[0].status, 503)
   assert.equal(errors[0].message, 'vexo: batch rejected with HTTP 503: ')
+})
+
+test('reports what the last attempt failed with when the shutdown deadline ends the wait for the next', async (t) => {
+  const failed = { success: true, code: 200, data: { accepted: 0, dropped: [], failed: [{ index: 0, reason: 'retry' }] } }
+  const cases = [
+    // The deadline comes before the backoff (at least 500 ms) or the Retry-After ends.
+    { responses: [{ status: 200, breakOff: true }], message: /^vexo: batch sent, but its HTTP 200 response couldn't be read: / },
+    { responses: [{ status: 503, headers: { 'Retry-After': '5' } }], message: /^vexo: batch rejected with HTTP 503/, status: 503 },
+    // The 500 was answered by a 200 that listed the message as failed: that resend is what the deadline ends.
+    {
+      responses: [{ status: 500, headers: { 'Retry-After': '0' } }, { status: 200, headers: {}, body: failed }],
+      message: /^vexo: shutdown deadline reached before the batch was sent$/
+    }
+  ]
+  for (const { responses, message, status } of cases) {
+    const requests = responses.length
+    const api = await fakeApi(responses)
+    t.after(api.close)
+    const { vexo, errors } = client(api.host, { shutdownTimeout: 400 })
+
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    await vexo.shutdown()
+
+    assert.equal(api.requests.length, requests)
+    assert.equal(errors.length, 1)
+    assert.match(errors[0].message, message)
+    assert.equal(errors[0].status, status)
+    assert.equal(errors[0].batch.length, 1)
+  }
 })
 
 test('shutdown aborts a response body that stalls at shutdownTimeout', { timeout: 10000 }, async (t) => {

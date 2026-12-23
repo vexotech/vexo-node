@@ -175,10 +175,12 @@ export class Vexo {
   // messages the server reports as failed are sent again the same way. Dropped messages are reported, not retried.
   async send (batch) {
     const maxRetries = this.circuitOpen ? 0 : this.maxRetries
+    // What the last attempt failed with, if it failed as a whole: reported when the shutdown deadline ends the wait.
+    let lastError
     for (let attempt = 0; ; attempt++) {
       // A backoff wait that the shutdown deadline cut short ends the batch: no attempt starts after the deadline.
       if (attempt > 0 && this.deadlinePassed()) {
-        throw new Error('vexo: shutdown deadline reached before the batch was sent')
+        throw lastError ?? new Error('vexo: shutdown deadline reached before the batch was sent')
       }
       let response
       try {
@@ -188,6 +190,7 @@ export class Vexo {
           this.circuitOpen = true
           throw error
         }
+        lastError = error
         await this.wait(backoff(attempt))
         continue
       }
@@ -205,18 +208,20 @@ export class Vexo {
         }
         // In place, so that a batch that fails later is reported with only the messages the API didn't confirm.
         batch.splice(0, batch.length, ...failed)
+        lastError = undefined
         await this.wait(backoff(attempt))
         continue
       }
       const retryable = response.status === 429 || response.status >= 500
+      const error = new Error(`vexo: batch rejected with HTTP ${response.status}: ${response.text}`)
+      error.status = response.status
       if (!retryable || attempt >= maxRetries || this.deadlinePassed()) {
         if (retryable) {
           this.circuitOpen = true
         }
-        const error = new Error(`vexo: batch rejected with HTTP ${response.status}: ${response.text}`)
-        error.status = response.status
         throw error
       }
+      lastError = error
       await this.wait(retryAfter(response) ?? backoff(attempt))
     }
   }

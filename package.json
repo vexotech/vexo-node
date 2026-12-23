@@ -23,7 +23,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "pretest": "npm run build",
-    "test": "node --test",
+    "test": "node --require ./test/loopback-only.js --test",
     "prepack": "npm run build"
   },
   "keywords": [

@@ -1,5 +1,6 @@
 'use strict'
 
+const loopbackOnly = require('./loopback-only') // first: no test may connect beyond this machine
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const http = require('node:http')
@@ -438,6 +439,23 @@ test('strips whitespace and trailing slashes around the host, in any mix, and do
   }
 
   assert.deepEqual(api.requests.map((request) => request.url), ['/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch'])
+})
+
+test('the loopback-only guard refuses a connection to a Vexo host before it is made', async () => {
+  // The canary: without the guard, this would reach production. Each way a test can connect is refused, with the
+  // guard's message, and the attempts are taken so that they don't fail the run.
+  const message = /loopback-only guard: a test tried to connect to api\.vexo\.co; /
+  const errors = []
+  const vexo = new Vexo('key', { host: 'https://api.vexo.co', flushInterval: 0, maxRetries: 0, onError: (e) => errors.push(e) })
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.shutdown()
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, message)
+  await assert.rejects(fetch('https://api.vexo.co/v1/batch'), message)
+  assert.throws(() => net.connect(443, 'api.vexo.co'), message)
+  assert.throws(() => net.createConnection({ host: 'api.vexo.co', port: 443 }), message)
+  assert.throws(() => require('node:tls').connect({ host: 'api.vexo.co', port: 443 }), message)
+  assert.equal(loopbackOnly.takeRefused().length, 5)
 })
 
 test('takes the default for a numeric option that is not a number', async (t) => {

@@ -264,36 +264,7 @@ test('reports each batch at once, without a request, when the host is not an htt
   assert.equal(requests, 0)
 })
 
-test('keeps sending, and capture() still returns, when onError throws', async (t) => {
-  const api = await fakeApi([{ status: 400, body: { success: false, message: 'bad batch' } }])
-  t.after(api.close)
-  const logged = []
-  const consoleError = console.error
-  console.error = (...args) => logged.push(args)
-  t.after(() => { console.error = consoleError })
-  const vexo = new Vexo('test-key', {
-    host: api.host,
-    flushInterval: 0,
-    maxQueueSize: 1,
-    onError: (error) => { throw new Error(`callback failed on: ${error.message}`) }
-  })
-
-  vexo.capture({ distinctId: 'u', event: 'a' })
-  vexo.capture({ distinctId: 'u', event: 'full' }) // reported from capture() itself: the queue holds one message
-  await vexo.flush() // the 400 is reported from the send
-  vexo.capture({ distinctId: 'u', event: 'b' })
-  await vexo.flush()
-
-  assert.deepEqual(api.requests.map((request) => request.body.batch.map((m) => m.event)), [['a'], ['b']])
-  // Each failure is written once, with the callback's error and its stack.
-  assert.deepEqual(logged.map(([message, error]) => [message, error.message]), [
-    ['[vexo] onError threw:', 'callback failed on: vexo: the queue is full; message dropped'],
-    ['[vexo] onError threw:', 'callback failed on: vexo: batch rejected with HTTP 400: {"success":false,"message":"bad batch"}']
-  ])
-  assert.ok(logged.every(([, error]) => error.stack))
-})
-
-// console.error's calls during the test, as [message, the callback's error message] pairs.
+// console.error's argument lists during the test.
 function consoleErrors (t) {
   const logged = []
   const consoleError = console.error
@@ -302,9 +273,40 @@ function consoleErrors (t) {
   return logged
 }
 
-function throwingOnError (error) {
-  throw new Error(`callback failed on: ${error.message}`)
+// It doesn't repeat what it was reporting, as a logger that isn't set up wouldn't: the SDK writes that.
+function throwingOnError () {
+  throw new Error('callback failed')
 }
+
+// What the SDK wrote when onError threw: the callback's error, then the report it was handling.
+function written (logged) {
+  return logged.map(([prefix, thrown, ...rest]) => [prefix, thrown.message, ...rest])
+}
+
+function threw (reported) {
+  return ['[vexo] onError threw:', 'callback failed', 'while reporting:', reported]
+}
+
+test('keeps sending, and capture() still returns, when onError throws', async (t) => {
+  const api = await fakeApi([{ status: 400, body: { success: false, message: 'bad batch' } }])
+  t.after(api.close)
+  const logged = consoleErrors(t)
+  const vexo = new Vexo('test-key', { host: api.host, flushInterval: 0, maxQueueSize: 1, onError: throwingOnError })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  vexo.capture({ distinctId: 'u', event: 'full' }) // reported from capture() itself: the queue holds one message
+  await vexo.flush() // the 400 is reported from the send
+  vexo.capture({ distinctId: 'u', event: 'b' })
+  await vexo.flush()
+
+  assert.deepEqual(api.requests.map((request) => request.body.batch.map((m) => m.event)), [['a'], ['b']])
+  // Each failure is written once: the callback's error, with its stack, and what it was reporting.
+  assert.deepEqual(written(logged), [
+    threw('vexo: the queue is full; message dropped'),
+    threw('vexo: batch rejected with HTTP 400: {"success":false,"message":"bad batch"}')
+  ])
+  assert.ok(logged.every(([, error]) => error.stack))
+})
 
 test('sends failed messages again, and capture() still returns, when onError throws', async (t) => {
   // Reaching onError directly, a report of dropped messages would end the send before the resend, and a message
@@ -327,12 +329,12 @@ test('sends failed messages again, and capture() still returns, when onError thr
   vexo.capture({ distinctId: 'u', event: 'after shutdown' })
 
   assert.deepEqual(api.requests.map((request) => request.body.batch.map((m) => m.event)), [['dropped', 'failed'], ['failed']])
-  assert.deepEqual(logged.map(([message, error]) => [message, error.message]), [
-    ['[vexo] onError threw:', 'callback failed on: vexo: capture needs a distinctId and an event'],
-    ['[vexo] onError threw:', 'callback failed on: vexo: message dropped, it can\'t be sent as JSON: Do not know how to serialize a BigInt'],
-    ['[vexo] onError threw:', 'callback failed on: vexo: message dropped, it is larger than 5 MB'],
-    ['[vexo] onError threw:', 'callback failed on: vexo: the server dropped 1 message(s): too old'],
-    ['[vexo] onError threw:', 'callback failed on: vexo: the client is shut down; message dropped']
+  assert.deepEqual(written(logged), [
+    threw('vexo: capture needs a distinctId and an event'),
+    threw('vexo: message dropped, it can\'t be sent as JSON: Do not know how to serialize a BigInt'),
+    threw('vexo: message dropped, it is larger than 5 MB'),
+    threw('vexo: the server dropped 1 message(s): too old'),
+    threw('vexo: the client is shut down; message dropped')
   ])
 })
 
@@ -349,9 +351,9 @@ test('shutdown() resolves at its deadline when onError throws', { timeout: 10000
   await vexo.shutdown()
 
   assert.deepEqual(api.requests.map((request) => request.body.batch.map((m) => m.event)), [['a']])
-  assert.deepEqual(logged.map(([message, error]) => [message, error.message]), [
-    ['[vexo] onError threw:', 'callback failed on: vexo: batch sent, but its HTTP 200 response couldn\'t be read: vexo: shutdown deadline reached'],
-    ['[vexo] onError threw:', 'callback failed on: vexo: shutdown deadline reached; 1 message(s) dropped']
+  assert.deepEqual(written(logged), [
+    threw('vexo: batch sent, but its HTTP 200 response couldn\'t be read: vexo: shutdown deadline reached'),
+    threw('vexo: shutdown deadline reached; 1 message(s) dropped')
   ])
 })
 
@@ -364,7 +366,7 @@ test('keeps sending when an async onError rejects', async (t) => {
   const onUnhandled = (reason) => unhandled.push(reason)
   process.on('unhandledRejection', onUnhandled)
   t.after(() => process.off('unhandledRejection', onUnhandled))
-  const vexo = new Vexo('test-key', { host: api.host, flushInterval: 0, onError: async (error) => throwingOnError(error) })
+  const vexo = new Vexo('test-key', { host: api.host, flushInterval: 0, onError: async () => throwingOnError() })
 
   vexo.capture({ distinctId: 'u', event: 'a' })
   await vexo.flush()
@@ -374,9 +376,24 @@ test('keeps sending when an async onError rejects', async (t) => {
 
   assert.deepEqual(api.requests.map((request) => request.body.batch.map((m) => m.event)), [['a'], ['b']])
   assert.deepEqual(unhandled, [])
-  assert.deepEqual(logged.map(([message, error]) => [message, error.message]), [
-    ['[vexo] onError threw:', 'callback failed on: vexo: batch rejected with HTTP 400: {"success":false,"message":"bad batch"}']
-  ])
+  assert.deepEqual(written(logged), [threw('vexo: batch rejected with HTTP 400: {"success":false,"message":"bad batch"}')])
+})
+
+test('sends to an https host, the default one included', async (t) => {
+  // fetch() is stubbed: nothing leaves the process.
+  const realFetch = globalThis.fetch
+  const urls = []
+  globalThis.fetch = async (url) => { urls.push(url); return new Response('{}', { status: 200 }) }
+  t.after(() => { globalThis.fetch = realFetch })
+  const errors = []
+  for (const options of [{}, { host: 'https://example.test/' }]) {
+    const vexo = new Vexo('key', { ...options, flushInterval: 0, onError: (error) => errors.push(error) })
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    await vexo.shutdown()
+  }
+
+  assert.deepEqual(urls, ['https://api.vexo.co/v1/batch', 'https://example.test/v1/batch'])
+  assert.deepEqual(errors, [])
 })
 
 test('strips whitespace around the host', async (t) => {

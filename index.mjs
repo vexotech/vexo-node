@@ -282,9 +282,10 @@ export class Vexo {
 
   // Every report goes through here (SPEC C21). An onError that throws mustn't make capture() throw, or reject the
   // send chain, which would stop every later flush and, unhandled, end the process; nor may an async one's
-  // rejection go unhandled: either is written to the console.
+  // rejection go unhandled: either is written to the console, with the report it was handling, which is lost otherwise.
   notify (error) {
-    const written = (callbackError) => console.error('[vexo] onError threw:', callbackError)
+    const written = (callbackError) =>
+      console.error('[vexo] onError threw:', callbackError, 'while reporting:', error.message)
     try {
       Promise.resolve(this.onError(error)).catch(written)
     } catch (callbackError) {

@@ -237,14 +237,14 @@ export class Vexo {
         // A data that isn't an object counts as nothing dropped or failed (SPEC W6).
         const result = envelope?.data && typeof envelope.data === 'object' ? envelope.data : {}
         this.report(batch, result.dropped, 'the server dropped')
-        const results = result.failed || []
+        const results = Array.isArray(result.failed) ? result.failed : []
         if (attempt >= maxRetries || this.deadlinePassed()) {
           this.report(batch, results, 'the server could not store')
           return
         }
         // An entry that names no message of the batch can't be resent, so it's reported now.
-        this.report(batch, results.filter(({ index }) => !entryAt(batch, index)), 'the server could not store')
-        const failed = results.map(({ index }) => entryAt(batch, index)).filter(Boolean)
+        this.report(batch, results.filter((entry) => !entryAt(batch, entry?.index)), 'the server could not store')
+        const failed = results.map((entry) => entryAt(batch, entry?.index)).filter(Boolean)
         if (failed.length === 0) {
           return
         }
@@ -307,9 +307,11 @@ export class Vexo {
   }
 
   report (batch, results, what) {
-    if (results && results.length > 0) {
-      const error = new Error(`vexo: ${what} ${results.length} message(s): ${results[0].reason}`)
-      error.dropped = results.map(({ index, reason }) => ({ message: entryAt(batch, index)?.message, reason }))
+    if (Array.isArray(results) && results.length > 0) {
+      const error = new Error(`vexo: ${what} ${results.length} message(s): ${results[0]?.reason}`)
+      error.dropped = results.map((entry) => ({
+        message: entryAt(batch, entry?.index)?.message, reason: entry?.reason
+      }))
       this.notify(error)
     }
   }
@@ -460,9 +462,10 @@ function isHttpUrl (url) {
   }
 }
 
-// The queue entry that a dropped or failed entry's index names, if any.
+// The queue entry that a dropped or failed entry's index names, if any. Only an integer names one, as in the Go and
+// Python SDKs: 'length' or 'constructor' would name an array property, and '0' a message they don't match.
 function entryAt (batch, index) {
-  return batch[index]
+  return Number.isInteger(index) ? batch[index] : undefined
 }
 
 function backoff (attempt) {

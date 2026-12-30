@@ -886,8 +886,9 @@ test('sends again only the messages the server reports as failed', async (t) => 
 })
 
 test('reports a failed entry that names no message of the batch at once', async (t) => {
-  // It can't be resent: one with an index past the batch, or with none, was never reported. The circuit and the
-  // retries are unchanged.
+  // A failed entry that names no message of the batch (an index past it, one that isn't an integer, or none; an
+  // entry that isn't an object, or a list that isn't an array, is read as far as it goes) can't be resent, so it's
+  // reported at once; the entries that name a message are resent as before.
   const cases = [
     ['no entry names a message', [{ index: 7, reason: 'gone' }, { reason: 'no index' }], 1,
       ['a', 'b'], [['vexo: the server could not store 2 message(s): gone', [['gone', undefined], ['no index', undefined]]]]],
@@ -896,7 +897,14 @@ test('reports a failed entry that names no message of the batch at once', async 
     ['none names a message on the last attempt', [{ index: 7, reason: 'gone' }], 0,
       ['a', 'b'], [['vexo: the server could not store 1 message(s): gone', [['gone', undefined]]]]],
     ['with another on the last attempt', [{ index: 1, reason: 'retry' }, { index: 7, reason: 'gone' }], 0,
-      ['a', 'b'], [['vexo: the server could not store 2 message(s): retry', [['retry', 'b'], ['gone', undefined]]]]]
+      ['a', 'b'], [['vexo: the server could not store 2 message(s): retry', [['retry', 'b'], ['gone', undefined]]]]],
+    ['an index that names an array property', [{ index: 'constructor', reason: 'gone' }, { index: 'length', reason: 'gone' }], 1,
+      ['a', 'b'], [['vexo: the server could not store 2 message(s): gone', [['gone', undefined], ['gone', undefined]]]]],
+    ['an index that is a numeric string', [{ index: '0', reason: 'gone' }, { index: 1, reason: 'retry' }], 1,
+      ['a', 'b', 'b'], [['vexo: the server could not store 1 message(s): gone', [['gone', undefined]]]]],
+    ['an entry that is not an object', [null, { index: 1, reason: 'retry' }], 1,
+      ['a', 'b', 'b'], [['vexo: the server could not store 1 message(s): undefined', [[undefined, undefined]]]]],
+    ['a list that is not an array', { index: 0, reason: 'retry' }, 1, ['a', 'b'], []]
   ]
   for (const [name, failed, maxRetries, events, reports] of cases) {
     const api = await fakeApi([{ status: 200, headers: {}, body: { success: true, code: 200, data: { accepted: 0, dropped: [], failed } } }])

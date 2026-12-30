@@ -246,8 +246,8 @@ class Vexo {
           return
         }
         // An entry that names no message of the batch can't be resent, so it's reported now.
-        this.report(batch, results.filter(({ index }) => !batch[index]), 'the server could not store')
-        const failed = results.map(({ index }) => batch[index]).filter(Boolean)
+        this.report(batch, results.filter(({ index }) => !entryAt(batch, index)), 'the server could not store')
+        const failed = results.map(({ index }) => entryAt(batch, index)).filter(Boolean)
         if (failed.length === 0) {
           return
         }
@@ -312,7 +312,7 @@ class Vexo {
   report (batch, results, what) {
     if (results && results.length > 0) {
       const error = new Error(`vexo: ${what} ${results.length} message(s): ${results[0].reason}`)
-      error.dropped = results.map(({ index, reason }) => ({ message: batch[index] && batch[index].message, reason }))
+      error.dropped = results.map(({ index, reason }) => ({ message: entryAt(batch, index)?.message, reason }))
       this.notify(error)
     }
   }
@@ -461,6 +461,11 @@ function isHttpUrl (url) {
   } catch {
     return false
   }
+}
+
+// The queue entry that a dropped or failed entry's index names, if any.
+function entryAt (batch, index) {
+  return batch[index]
 }
 
 function backoff (attempt) {

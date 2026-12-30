@@ -885,6 +885,42 @@ test('sends again only the messages the server reports as failed', async (t) => 
   assert.deepEqual(errors, [])
 })
 
+test('reports a failed entry that names no message of the batch at once', async (t) => {
+  // A failed entry that names no message of the batch (an index past it, one that isn't an integer, or none, or an
+  // entry that isn't an object) can't be resent, so it's reported at once; the entries that name a message are resent
+  // as before. A dropped or failed list that isn't an array counts as nothing dropped or failed (SPEC W6).
+  const cases = [
+    ['no entry names a message', [{ index: 7, reason: 'gone' }, { reason: 'no index' }], 1,
+      ['a', 'b'], [['vexo: the server could not store 2 message(s): gone', [['gone', undefined], ['no index', undefined]]]]],
+    ['another entry is resent', [{ index: 1, reason: 'retry' }, { index: -1, reason: 'gone' }], 1,
+      ['a', 'b', 'b'], [['vexo: the server could not store 1 message(s): gone', [['gone', undefined]]]]],
+    ['none names a message on the last attempt', [{ index: 7, reason: 'gone' }], 0,
+      ['a', 'b'], [['vexo: the server could not store 1 message(s): gone', [['gone', undefined]]]]],
+    ['with another on the last attempt', [{ index: 1, reason: 'retry' }, { index: 7, reason: 'gone' }], 0,
+      ['a', 'b'], [['vexo: the server could not store 2 message(s): retry', [['retry', 'b'], ['gone', undefined]]]]],
+    ['an index that names an array property', [{ index: 'constructor', reason: 'gone' }, { index: 'length', reason: 'gone' }], 1,
+      ['a', 'b'], [['vexo: the server could not store 2 message(s): gone', [['gone', undefined], ['gone', undefined]]]]],
+    ['an index that is a numeric string', [{ index: '0', reason: 'gone' }, { index: 1, reason: 'retry' }], 1,
+      ['a', 'b', 'b'], [['vexo: the server could not store 1 message(s): gone', [['gone', undefined]]]]],
+    ['an entry that is not an object', [null, { index: 1, reason: 'retry' }], 1,
+      ['a', 'b', 'b'], [['vexo: the server could not store 1 message(s): undefined', [[undefined, undefined]]]]],
+    ['a list that is not an array', { index: 0, reason: 'retry' }, 1, ['a', 'b'], []],
+    ['a dropped list that is not an array', [], 1, ['a', 'b'], [], 'gone']
+  ]
+  for (const [name, failed, maxRetries, events, reports, dropped = []] of cases) {
+    const api = await fakeApi([{ status: 200, headers: {}, body: { success: true, code: 200, data: { accepted: 0, dropped, failed } } }])
+    t.after(api.close)
+    const { vexo, errors } = client(api.host, { flushAt: 2, maxRetries })
+
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    vexo.capture({ distinctId: 'u', event: 'b' })
+    await vexo.shutdown()
+
+    assert.deepEqual(api.requests.flatMap((request) => request.body.batch.map((m) => m.event)), events, name)
+    assert.deepEqual(errors.map((error) => [error.message, error.dropped.map((d) => [d.reason, d.message?.event])]), reports, name)
+  }
+})
+
 test('reports a 2xx whose body breaks off on the last attempt as sent', async (t) => {
   const api = await fakeApi([{ status: 200, breakOff: true }])
   t.after(api.close)

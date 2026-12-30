@@ -240,12 +240,15 @@ class Vexo {
         // A data that isn't an object counts as nothing dropped or failed (SPEC W6).
         const result = envelope?.data && typeof envelope.data === 'object' ? envelope.data : {}
         this.report(batch, result.dropped, 'the server dropped')
-        const failed = (result.failed || []).map(({ index }) => batch[index]).filter(Boolean)
-        if (failed.length === 0) {
+        const results = Array.isArray(result.failed) ? result.failed : []
+        if (attempt >= maxRetries || this.deadlinePassed()) {
+          this.report(batch, results, 'the server could not store')
           return
         }
-        if (attempt >= maxRetries || this.deadlinePassed()) {
-          this.report(batch, result.failed, 'the server could not store')
+        // An entry that names no message of the batch can't be resent, so it's reported now.
+        this.report(batch, results.filter((entry) => !entryAt(batch, entry?.index)), 'the server could not store')
+        const failed = results.map((entry) => entryAt(batch, entry?.index)).filter(Boolean)
+        if (failed.length === 0) {
           return
         }
         // In place, so that a batch that fails later is reported with only the messages the API didn't confirm.
@@ -307,9 +310,11 @@ class Vexo {
   }
 
   report (batch, results, what) {
-    if (results && results.length > 0) {
-      const error = new Error(`vexo: ${what} ${results.length} message(s): ${results[0].reason}`)
-      error.dropped = results.map(({ index, reason }) => ({ message: batch[index] && batch[index].message, reason }))
+    if (Array.isArray(results) && results.length > 0) {
+      const error = new Error(`vexo: ${what} ${results.length} message(s): ${results[0]?.reason}`)
+      error.dropped = results.map((entry) => ({
+        message: entryAt(batch, entry?.index)?.message, reason: entry?.reason
+      }))
       this.notify(error)
     }
   }
@@ -458,6 +463,12 @@ function isHttpUrl (url) {
   } catch {
     return false
   }
+}
+
+// The queue entry that a dropped or failed entry's index names, if any. Only an integer names one, as in the Go and
+// Python SDKs: 'length' or 'constructor' would name an array property, and '0' a message they don't match.
+function entryAt (batch, index) {
+  return Number.isInteger(index) ? batch[index] : undefined
 }
 
 function backoff (attempt) {

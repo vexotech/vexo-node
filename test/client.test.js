@@ -1,7 +1,9 @@
 'use strict'
 
+const loopbackOnly = require('./loopback-only') // first: no test may connect beyond this machine
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
+const { spawnSync } = require('node:child_process')
 const http = require('node:http')
 const net = require('node:net')
 const vm = require('node:vm')
@@ -15,16 +17,36 @@ async function fakeApi (responses = []) {
     let body = ''
     req.on('data', (chunk) => { body += chunk })
     req.on('end', () => {
+      // Answer a GET as if it delivered the batch, as a server that a redirect points at might.
+      if (req.method === 'GET') {
+        requests.push({ method: req.method, url: req.url })
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        return res.end(JSON.stringify({ success: true, code: 200, data: { accepted: 1, dropped: [] } }))
+      }
       requests.push({ method: req.method, url: req.url, headers: req.headers, body: JSON.parse(body) })
       const next = responses.shift() || { status: 200 }
       const accepted = requests.at(-1).body.batch.length
+      if (next.breakOff || next.stall) {
+        // The status line and part of the body; then the connection closes, or stays open with nothing more.
+        res.writeHead(next.status, { 'Content-Type': 'application/json', 'Content-Length': '100', ...next.headers })
+        res.write('{"success":')
+        if (next.breakOff) {
+          // After a pause, so that fetch() has resolved with the headers before the body breaks off.
+          setTimeout(() => res.socket.destroy(), 100)
+        }
+        return
+      }
       res.writeHead(next.status, { 'Content-Type': 'application/json', ...next.headers })
       res.end(next.raw ?? JSON.stringify(next.body || { success: true, code: 200, data: { accepted, dropped: [] } }))
     })
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const host = `http://127.0.0.1:${server.address().port}`
-  return { host, requests, close: () => new Promise((resolve) => server.close(resolve)) }
+  const close = () => new Promise((resolve) => {
+    server.close(resolve)
+    server.closeAllConnections()
+  })
+  return { host, requests, close }
 }
 
 function client (host, options = {}) {
@@ -75,8 +97,35 @@ test('sends timestamps as integer epoch ms and a caller\'s messageId unchanged',
   assert.match(number.messageId, /^[0-9a-f-]{36}$/)
 })
 
-test('counts a 2xx it cannot parse as accepted', async (t) => {
-  const api = await fakeApi([{ status: 200, raw: '<html>ok</html>' }])
+test('reports a 2xx whose body is not the API\'s, once, without changing the circuit', async (t) => {
+  // A proxy's or a web server's page may have passed the batch on: it's reported, not retried, and the circuit is left
+  // as it is (SPEC C27). The API's every answer is a JSON object with a success key.
+  const message = 'vexo: batch sent, but the HTTP 200 response isn\'t the Vexo API\'s; check the host setting'
+  for (const raw of ['<html>ok</html>', '[]', 'null', '"OK"', '{"data":{}}', Buffer.from([0xff])]) {
+    const retry = { status: 500, headers: { 'Retry-After': '0' } }
+    const page = { status: 200, raw }
+    const api = await fakeApi([page, retry, retry, page, retry, { status: 204, raw: '' }, retry, retry])
+    const { vexo, errors } = client(api.host, { maxRetries: 1 })
+    for (const event of ['page', 'next', 'again', 'last', 'empty', 'after']) {
+      vexo.capture({ distinctId: 'u', event })
+      await vexo.flush()
+    }
+    await vexo.shutdown()
+    await api.close()
+
+    // The page isn't retried. It doesn't open the circuit: "next" still gets its retry, and uses it up. Nor does it
+    // close the circuit "next" opened: "last" gets a single attempt. A 204 counts as delivered and closes the
+    // circuit: "after" gets its retry again.
+    assert.deepEqual(api.requests.map((request) => request.body.batch[0].event),
+      ['page', 'next', 'next', 'again', 'last', 'empty', 'after', 'after'], String(raw))
+    assert.deepEqual(errors.map((error) => error.status), [200, 500, 200, 500, 500], String(raw))
+    assert.deepEqual([errors[0].message, errors[2].message, errors[0].batch.length], [message, message, 1])
+  }
+})
+
+test('counts an envelope whose data is not an object as delivered', async (t) => {
+  // SPEC W6: nothing dropped or failed.
+  const api = await fakeApi([{ status: 200, raw: '{"success":true,"data":"OK"}' }])
   t.after(api.close)
   const { vexo, errors } = client(api.host)
 
@@ -84,6 +133,469 @@ test('counts a 2xx it cannot parse as accepted', async (t) => {
   await vexo.shutdown()
   assert.equal(api.requests.length, 1)
   assert.deepEqual(errors, [])
+})
+
+test('sends a batch again when a 2xx body breaks off', async (t) => {
+  const api = await fakeApi([{ status: 200, breakOff: true }])
+  t.after(api.close)
+  const { vexo, errors } = client(api.host)
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.shutdown()
+
+  assert.equal(api.requests.length, 2)
+  assert.equal(api.requests[1].body.batch[0].messageId, api.requests[0].body.batch[0].messageId)
+  assert.deepEqual(errors, [])
+})
+
+test('reports a 4xx whose body breaks off with its status, once', async (t) => {
+  const api = await fakeApi([{ status: 400, breakOff: true }])
+  t.after(api.close)
+  const { vexo, errors } = client(api.host)
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.shutdown()
+
+  assert.equal(api.requests.length, 1)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].status, 400)
+  assert.equal(errors[0].batch.length, 1)
+  assert.equal(errors[0].message, 'vexo: batch rejected with HTTP 400: ')
+})
+
+test('times out a response body that stalls and sends the batch again', { timeout: 10000 }, async (t) => {
+  const api = await fakeApi([{ status: 200, stall: true }])
+  t.after(api.close)
+  const { vexo, errors } = client(api.host, { timeout: 300 })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.shutdown()
+
+  // At least 2: on a slow runner the retry can time out too.
+  assert.ok(api.requests.length >= 2)
+  assert.equal(api.requests.at(-1).body.batch[0].messageId, api.requests[0].body.batch[0].messageId)
+  assert.deepEqual(errors, [])
+})
+
+test('reports a 5xx whose body times out with its status', { timeout: 10000 }, async (t) => {
+  const api = await fakeApi([{ status: 503, stall: true, headers: { 'Retry-After': '0' } }])
+  t.after(api.close)
+  // A timeout well above the time the headers take on a loaded machine.
+  const { vexo, errors } = client(api.host, { timeout: 1000, maxRetries: 0 })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.shutdown()
+
+  assert.equal(api.requests.length, 1)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].status, 503)
+  assert.equal(errors[0].message, 'vexo: batch rejected with HTTP 503: ')
+})
+
+test('reports what the last attempt failed with when the shutdown deadline ends the wait for the next', async (t) => {
+  const failed = { success: true, code: 200, data: { accepted: 0, dropped: [], failed: [{ index: 0, reason: 'retry' }] } }
+  const cases = [
+    // The deadline comes before the backoff (at least 500 ms) or the Retry-After ends.
+    { responses: [{ status: 200, breakOff: true }], message: /^vexo: batch sent, but its HTTP 200 response couldn't be read: / },
+    { responses: [{ status: 503, headers: { 'Retry-After': '5' } }], message: /^vexo: batch rejected with HTTP 503/, status: 503 },
+    // The 500 was answered by a 200 that listed the message as failed: that resend is what the deadline ends.
+    {
+      responses: [{ status: 500, headers: { 'Retry-After': '0' } }, { status: 200, headers: {}, body: failed }],
+      message: /^vexo: shutdown deadline reached before the batch was sent$/
+    }
+  ]
+  for (const { responses, message, status } of cases) {
+    const requests = responses.length
+    const api = await fakeApi(responses)
+    t.after(api.close)
+    const { vexo, errors } = client(api.host, { shutdownTimeout: 400 })
+
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    await vexo.shutdown()
+
+    assert.equal(api.requests.length, requests)
+    assert.equal(errors.length, 1)
+    assert.match(errors[0].message, message)
+    assert.equal(errors[0].status, status)
+    assert.equal(errors[0].batch.length, 1)
+  }
+})
+
+test('does not follow a redirect, and reports it once without changing the circuit', async (t) => {
+  const message = (status) => `vexo: batch rejected with HTTP ${status}: the SDK doesn't follow redirects; check the host setting`
+  const at = { Location: '/v1/batch' }
+  for (const [response, location] of [
+    [{ status: 301, headers: at }, ' (Location: /v1/batch)'],
+    [{ status: 308, headers: at }, ' (Location: /v1/batch)'],
+    [{ status: 302 }, ''],
+    [{ status: 301, headers: { Location: 'http://[::1' } }, ' (Location: http://[::1)'],
+    [{ status: 307, headers: at, breakOff: true }, ' (Location: /v1/batch)']
+  ]) {
+    const retry = { status: 500, headers: { 'Retry-After': '0' } }
+    const api = await fakeApi([response, retry, retry, response, retry])
+    t.after(api.close)
+    const { vexo, errors } = client(api.host, { maxRetries: 1 })
+
+    for (const event of ['moved', 'next', 'again', 'last']) {
+      vexo.capture({ distinctId: 'u', event })
+      await vexo.flush()
+    }
+
+    // Each redirect is reported, not followed or retried. It doesn't open the circuit: "next" still gets its retry,
+    // and uses it up. Nor does it close the circuit "next" opened: "last" gets a single attempt.
+    assert.deepEqual(api.requests.map((r) => r.body?.batch[0].event ?? r.method), ['moved', 'next', 'next', 'again', 'last'])
+    assert.deepEqual(errors.map((e) => e.status), [response.status, 500, response.status, 500])
+    for (const [error, event] of [[errors[0], 'moved'], [errors[2], 'again']]) {
+      assert.equal(error.message, message(response.status) + location)
+      assert.deepEqual(error.batch.map((m) => m.event), [event])
+    }
+  }
+})
+
+test('shutdown aborts a response body that stalls at shutdownTimeout', { timeout: 10000 }, async (t) => {
+  const api = await fakeApi([{ status: 200, stall: true }])
+  t.after(api.close)
+  // A deadline well above the time the headers take on a loaded machine.
+  const { vexo, errors } = client(api.host, { shutdownTimeout: 1000 })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  const started = Date.now()
+  await vexo.shutdown()
+
+  assert.ok(Date.now() - started < 3000, `shutdown took ${Date.now() - started} ms`)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].message, 'vexo: batch sent, but its HTTP 200 response couldn\'t be read: vexo: shutdown deadline reached')
+})
+
+test('reports each batch at once, without a request, when the host is not an http or https URL', async (t) => {
+  // fetch() is stubbed: nothing leaves the process, even where a host is taken for the default one.
+  const realFetch = globalThis.fetch
+  let requests = 0
+  globalThis.fetch = async () => { requests++; throw new TypeError('fetch failed') }
+  t.after(() => { globalThis.fetch = realFetch })
+  // data: is answered with 200 by fetch() itself, so each batch counted as delivered. A host of only slashes isn't
+  // empty, so it isn't the default host either. Nor is one with no string form, which made the constructor throw.
+  for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://127.0.0.1:9', 'data:,', 'https://', '/', ' / ',
+    'http://127.0.0.1:99999', 'http://user:secret@127.0.0.1:9', 'http://user@127.0.0.1:9', 'http://:secret@127.0.0.1:9',
+    Object.create(null), { toString () { throw new Error('no string form') } }]) {
+    const errors = []
+    const vexo = new Vexo('key', { host, flushInterval: 0, maxRetries: 1, onError: (error) => errors.push(error) })
+    for (const event of ['a', 'b']) {
+      vexo.capture({ distinctId: 'u', event })
+      await vexo.flush()
+    }
+
+    // No retry and no circuit: each batch is reported once, with a message that points at the host setting.
+    const message = 'vexo: batch not sent: host must be an http or https URL without a user name or password; ' +
+      'check the host setting'
+    assert.deepEqual(errors.map((error) => [error.message, error.status, error.batch.map((m) => m.event)]),
+      [[message, undefined, ['a']], [message, undefined, ['b']]])
+    assert.equal(vexo.circuitOpen, false)
+    await vexo.shutdown()
+  }
+  assert.equal(requests, 0)
+})
+
+// console.error's argument lists during the test.
+function consoleErrors (t) {
+  const logged = []
+  const consoleError = console.error
+  console.error = (...args) => logged.push(args)
+  t.after(() => { console.error = consoleError })
+  return logged
+}
+
+// It doesn't repeat what it was reporting, as a logger that isn't set up wouldn't: the SDK writes that.
+function throwingOnError () {
+  throw new Error('callback failed')
+}
+
+// What the SDK wrote when onError threw: the callback's error, then the report it was handling.
+function written (logged) {
+  return logged.map(([prefix, thrown, ...rest]) => [prefix, thrown.message, ...rest])
+}
+
+function threw (reported) {
+  return ['[vexo] onError threw:', 'callback failed', 'while reporting:', reported]
+}
+
+test('keeps sending, and capture() still returns, when onError throws', async (t) => {
+  const api = await fakeApi([{ status: 400, body: { success: false, message: 'bad batch' } }])
+  t.after(api.close)
+  const logged = consoleErrors(t)
+  const vexo = new Vexo('test-key', { host: api.host, flushInterval: 0, maxQueueSize: 1, onError: throwingOnError })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  vexo.capture({ distinctId: 'u', event: 'full' }) // reported from capture() itself: the queue holds one message
+  await vexo.flush() // the 400 is reported from the send
+  vexo.capture({ distinctId: 'u', event: 'b' })
+  await vexo.flush()
+
+  assert.deepEqual(api.requests.map((request) => request.body.batch.map((m) => m.event)), [['a'], ['b']])
+  // Each failure is written once: the callback's error, with its stack, and what it was reporting.
+  assert.deepEqual(written(logged), [
+    threw('vexo: the queue is full; message dropped'),
+    threw('vexo: batch rejected with HTTP 400: {"success":false,"message":"bad batch"}')
+  ])
+  assert.ok(logged.every(([, error]) => error.stack))
+})
+
+test('capture() still returns when onError throws and writing that to the console throws too', async (t) => {
+  // A thrown value whose inspection throws, say: console.error() throws in its turn, and nothing more can be done.
+  t.mock.method(console, 'error', () => { throw new Error('inspect threw') })
+  const vexo = new Vexo('test-key', { host: 'http://127.0.0.1:9', maxQueueSize: 0, onError: throwingOnError })
+
+  vexo.capture({ distinctId: 'u', event: 'full' }) // reported from capture() itself
+
+  await vexo.shutdown()
+})
+
+test('sends failed messages again, and capture() still returns, when onError throws', async (t) => {
+  // Reaching onError directly, a report of dropped messages would end the send before the resend, and a message
+  // that's dropped in capture() would make it throw.
+  const api = await fakeApi([{
+    status: 200,
+    body: { success: true, code: 200, data: { accepted: 0, dropped: [{ index: 0, reason: 'too old' }], failed: [{ index: 1, reason: 'retry' }] } }
+  }])
+  t.after(api.close)
+  const logged = consoleErrors(t)
+  const vexo = new Vexo('test-key', { host: api.host, flushInterval: 0, onError: throwingOnError })
+
+  vexo.capture({ distinctId: 'u', event: 'dropped' })
+  vexo.capture({ distinctId: 'u', event: 'failed' })
+  vexo.capture({ event: 'no distinctId' })
+  vexo.capture({ distinctId: 'u', event: 'BigInt', properties: { n: 1n } })
+  vexo.capture({ distinctId: 'u', event: 'too large', properties: { text: 'x'.repeat(5 * 1024 * 1024) } })
+  await vexo.flush()
+  await vexo.shutdown()
+  vexo.capture({ distinctId: 'u', event: 'after shutdown' })
+
+  assert.deepEqual(api.requests.map((request) => request.body.batch.map((m) => m.event)), [['dropped', 'failed'], ['failed']])
+  assert.deepEqual(written(logged), [
+    threw('vexo: capture needs a distinctId and an event'),
+    threw('vexo: message dropped, it can\'t be sent as JSON: Do not know how to serialize a BigInt'),
+    threw('vexo: message dropped, it is larger than 5 MB'),
+    threw('vexo: the server dropped 1 message(s): too old'),
+    threw('vexo: the client is shut down; message dropped')
+  ])
+})
+
+test('shutdown() resolves at its deadline when onError throws', { timeout: 10000 }, async (t) => {
+  // Reaching onError directly, the report of what's dropped at the deadline would reject shutdown().
+  const api = await fakeApi([{ status: 200, stall: true }])
+  t.after(api.close)
+  const logged = consoleErrors(t)
+  // flushAt 1: a is sent, and stalls, while b waits behind it. A deadline well above the time the headers take.
+  const vexo = new Vexo('test-key', { host: api.host, flushAt: 1, flushInterval: 0, shutdownTimeout: 1000, onError: throwingOnError })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  vexo.capture({ distinctId: 'u', event: 'b' })
+  await vexo.shutdown()
+
+  assert.deepEqual(api.requests.map((request) => request.body.batch.map((m) => m.event)), [['a']])
+  assert.deepEqual(written(logged), [
+    threw('vexo: batch sent, but its HTTP 200 response couldn\'t be read: vexo: shutdown deadline reached'),
+    threw('vexo: shutdown deadline reached; 1 message(s) dropped')
+  ])
+})
+
+test('keeps sending when an async onError rejects', async (t) => {
+  // Its rejection, unhandled, would end the process on Node.js 15 and later.
+  const api = await fakeApi([{ status: 400, body: { success: false, message: 'bad batch' } }])
+  t.after(api.close)
+  const logged = consoleErrors(t)
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+  const vexo = new Vexo('test-key', { host: api.host, flushInterval: 0, onError: async () => throwingOnError() })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.flush()
+  vexo.capture({ distinctId: 'u', event: 'b' })
+  await vexo.flush()
+  await new Promise((resolve) => setImmediate(resolve)) // unhandledRejection fires after the microtasks run
+
+  assert.deepEqual(api.requests.map((request) => request.body.batch.map((m) => m.event)), [['a'], ['b']])
+  assert.deepEqual(unhandled, [])
+  assert.deepEqual(written(logged), [threw('vexo: batch rejected with HTTP 400: {"success":false,"message":"bad batch"}')])
+})
+
+test('sends to an https host, the default one included', async (t) => {
+  // fetch() is stubbed: nothing leaves the process.
+  const realFetch = globalThis.fetch
+  const urls = []
+  globalThis.fetch = async (url) => { urls.push(url); return new Response('{"success":true}', { status: 200 }) }
+  t.after(() => { globalThis.fetch = realFetch })
+  const errors = []
+  // ' \n': a host that's empty once trimmed, as a VEXO_HOST= line in a .env file leaves it, is the default host.
+  for (const options of [{}, { host: 'https://example.test/' }, { host: ' \n' }]) {
+    const vexo = new Vexo('key', { ...options, flushInterval: 0, onError: (error) => errors.push(error) })
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    await vexo.shutdown()
+  }
+
+  assert.deepEqual(urls, ['https://api.vexo.co/v1/batch', 'https://example.test/v1/batch', 'https://api.vexo.co/v1/batch'])
+  assert.deepEqual(errors, [])
+})
+
+test('strips whitespace and trailing slashes around the host, in any mix, and does not throw for a host that is not a string', async (t) => {
+  // As a .env file can leave it. A space left at the end would otherwise land in the path. A byte order mark, as
+  // readFileSync leaves from a file that starts with one, is whitespace the URL parser doesn't strip.
+  const api = await fakeApi()
+  t.after(api.close)
+  // new URL(): a host that isn't a string, which the constructor passes to String().
+  for (const host of [` ${api.host}/ \n`, `${api.host} /`, `${api.host}/\r/`, `\uFEFF${api.host}`, new URL(api.host)]) {
+    const { vexo, errors } = client(host)
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    await vexo.shutdown()
+    assert.deepEqual(errors, [], String(host))
+  }
+
+  assert.deepEqual(api.requests.map((request) => request.url), Array(5).fill('/v1/batch'))
+})
+
+test('the loopback-only guard refuses a connection to a Vexo host before it is made', async () => {
+  // The canary. The guard refuses the default host, checked directly: no test sends to it, so a guard that stops
+  // covering a way to connect can't make this test the one that reaches production. Each way a test can connect is
+  // tried with a name that can never resolve (.invalid, RFC 2606), and refused with the guard's message. The attempts
+  // are taken so that they don't fail the run.
+  assert.throws(() => loopbackOnly.check('api.vexo.co'), /loopback-only guard: a test tried to connect to api\.vexo\.co; /)
+  const host = 'vexo-guard-canary.invalid'
+  const message = /loopback-only guard: a test tried to connect to vexo-guard-canary\.invalid; /
+  const errors = []
+  const vexo = new Vexo('key', { host: `https://${host}`, flushInterval: 0, maxRetries: 0, onError: (e) => errors.push(e) })
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.shutdown()
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, message)
+  assert.equal(loopbackOnly.takeRefused().length, 2) // api.vexo.co, then the client's batch
+  const tls = require('node:tls')
+  const attempts = {
+    'fetch()': () => fetch(`https://${host}/v1/batch`),
+    'net.connect': () => net.connect(443, host),
+    'net.connect with a port string': () => net.connect(' 443', host),
+    'net.createConnection': () => net.createConnection({ host, port: 443 }),
+    'new net.Socket().connect': () => new net.Socket().connect(443, host),
+    'tls.connect': () => tls.connect({ host, port: 443 }),
+    'tls.connect with a port and options': () => tls.connect(443, { host }),
+    'http.get': () => http.get(`http://${host}/`),
+    'https.get': () => require('node:https').get(`https://${host}/`)
+  }
+  for (const [name, attempt] of Object.entries(attempts)) {
+    try {
+      const outcome = attempt()
+      outcome?.on?.('error', () => {})
+      await outcome?.catch?.(() => {})
+    } catch {}
+    const refused = loopbackOnly.takeRefused()
+    assert.equal(refused.length, 1, name)
+    assert.match(refused[0].message, message, name)
+  }
+})
+
+test('the loopback-only guard fails the run when a refusal is left', () => {
+  // A refusal that no test takes fails the process, even when the code that tried caught the error.
+  const script = "try { require('node:net').connect(443, 'vexo-guard-canary.invalid') } catch {}"
+  const child = spawnSync(process.execPath, ['--require', require.resolve('./loopback-only'), '-e', script],
+    { encoding: 'utf8', timeout: 30000 })
+  assert.equal(child.status, 1, child.stderr)
+  assert.match(child.stderr, /loopback-only guard: a test tried to connect to vexo-guard-canary\.invalid; /)
+})
+
+test('the loopback-only guard refuses a host behind a proxy from the environment', () => {
+  // With NODE_USE_ENV_PROXY (Node 24), node:http and fetch() send through HTTP_PROXY, and a socket would see only the
+  // proxy (a closed local port here): node:http's proxy is off, and fetch() checks its URL. Node before 24 has no such
+  // proxy, so both are refused at the socket.
+  for (const script of ["require('node:http').get('http://vexo-guard-canary.invalid/').on('error', () => {})",
+    "require('node:https').get('https://vexo-guard-canary.invalid/').on('error', () => {})",
+    "fetch('http://vexo-guard-canary.invalid/').catch(() => {})"]) {
+    const child = spawnSync(process.execPath, ['--require', require.resolve('./loopback-only'), '-e', script], {
+      encoding: 'utf8',
+      timeout: 30000,
+      env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '' }
+    })
+    assert.equal(child.status, 1, script + '\n' + child.stderr)
+    assert.match(child.stderr, /loopback-only guard: a test tried to connect to vexo-guard-canary\.invalid; /, script)
+  }
+})
+
+test('takes the default for a numeric option that is not a number', async (t) => {
+  // Number() of an unset environment variable is NaN, which made every comparison false: flush() sent empty batches
+  // without end, and a batch that kept failing was retried without end, with nothing reported.
+  const api = await fakeApi(Array.from({ length: 5 }, () => ({ status: 500, headers: { 'Retry-After': '0' } })))
+  t.after(api.close)
+  const names = ['flushAt', 'flushInterval', 'maxRetries', 'maxQueueSize', 'timeout', 'shutdownTimeout']
+  const { vexo, errors } = client(api.host, Object.fromEntries(names.map((name) => [name, Number(undefined)])))
+  t.after(() => vexo.shutdown())
+  const hung = new Promise((resolve) => setTimeout(resolve, 5000, 'hung').unref())
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+
+  assert.notEqual(await Promise.race([vexo.flush(), hung]), 'hung')
+  assert.equal(api.requests.length, 4) // the default 3 retries
+  assert.deepEqual(errors.map((error) => error.status), [500])
+})
+
+test('takes the default for a numeric option that is blank or not a number, and caps a timer', () => {
+  // Number('') of an empty environment variable is 0, which dropped every capture as over the queue, or failed every
+  // request as timed out. A timer of 2 ** 31 ms or more (Infinity, say) fires at once: shutdown dropped the batch.
+  // Nothing is captured, and the host is a closed local port.
+  const defaults = { flushAt: 100, flushInterval: 10000, maxRetries: 3, maxQueueSize: 10000, timeout: 10000, shutdownTimeout: 10000 }
+  const host = 'http://127.0.0.1:9'
+  const options = (value) => Object.fromEntries(Object.keys(defaults).map((name) => [name, value]))
+  const values = (vexo) => Object.fromEntries(Object.keys(defaults).map((name) => [name, vexo[name]]))
+  for (const value of [NaN, null, undefined, '', ' \n', 'x']) {
+    const vexo = new Vexo('key', { host, ...options(value) })
+    assert.deepEqual(values(vexo), defaults, JSON.stringify(value))
+    vexo.shutdown()
+  }
+  for (const value of [Infinity, 2 ** 31, '1e12']) {
+    const vexo = new Vexo('key', { host, flushInterval: value, timeout: value, shutdownTimeout: value })
+    assert.deepEqual([vexo.flushInterval, vexo.timeout, vexo.shutdownTimeout], [2 ** 31 - 1, 2 ** 31 - 1, 2 ** 31 - 1])
+    vexo.shutdown()
+  }
+})
+
+test('names what reading a 2xx body rejected with, whatever it is', async (t) => {
+  // A wrapped or mocked Response's text() can reject with any value. fetch() is stubbed: nothing leaves the process.
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+  for (const reason of [undefined, null, 'stream reset', new Error('stream reset')]) {
+    globalThis.fetch = async () => ({ ok: true, status: 200, headers: new Headers(), text: async () => { throw reason } })
+    const errors = []
+    const vexo = new Vexo('key', { host: 'https://example.test', flushInterval: 0, maxRetries: 0, onError: (error) => errors.push(error) })
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    await vexo.shutdown()
+
+    const named = reason instanceof Error ? reason.message : String(reason)
+    assert.deepEqual(errors.map((error) => [error.message, error.cause]),
+      [[`vexo: batch sent, but its HTTP 200 response couldn't be read: ${named}`, reason]])
+  }
+})
+
+test('reports a batch whose fetch() rejects with a value that cannot take the batch, and keeps sending', async (t) => {
+  // A wrapped or mocked fetch() can reject with a string, or an object whose batch is read-only: it's wrapped.
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+  const readOnly = { message: 'read-only', get batch () { return [] } }
+  for (const [thrown, message] of [['network down', 'network down'], [readOnly, 'read-only']]) {
+    const api = await fakeApi()
+    t.after(api.close)
+    const errors = []
+    const vexo = new Vexo('key', { host: api.host, flushInterval: 0, maxRetries: 0, onError: (error) => errors.push(error) })
+
+    globalThis.fetch = async () => { throw thrown }
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    await vexo.flush()
+    globalThis.fetch = realFetch
+    vexo.capture({ distinctId: 'u', event: 'b' })
+    await vexo.shutdown()
+
+    assert.deepEqual(errors.map((error) => [error.message, error.cause, error.batch.map((m) => m.event)]),
+      [[`vexo: batch not sent: ${message}`, thrown, ['a']]], message)
+    assert.deepEqual(api.requests.map((request) => request.body.batch[0].event), ['b'], message)
+  }
 })
 
 test('the ES module entry exports the same client as the CommonJS build', async () => {
@@ -167,6 +679,7 @@ test('does not retry a 4xx and reports it', async (t) => {
   assert.equal(errors.length, 1)
   assert.equal(errors[0].status, 401)
   assert.equal(errors[0].batch.length, 1)
+  assert.match(errors[0].message, /^vexo: batch rejected with HTTP 401: .*Permission denied/)
 })
 
 test('gives up after maxRetries', async (t) => {
@@ -370,6 +883,43 @@ test('sends again only the messages the server reports as failed', async (t) => 
   assert.equal(api.requests[1].body.batch[0].messageId, api.requests[0].body.batch[1].messageId)
   assert.ok(Date.now() - started < 3000)
   assert.deepEqual(errors, [])
+})
+
+test('reports a 2xx whose body breaks off on the last attempt as sent', async (t) => {
+  const api = await fakeApi([{ status: 200, breakOff: true }])
+  t.after(api.close)
+  const { vexo, errors } = client(api.host, { maxRetries: 0 })
+
+  vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.shutdown()
+
+  assert.equal(api.requests.length, 1)
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, /^vexo: batch sent, but its HTTP 200 response couldn't be read: /)
+  assert.ok(errors[0].cause)
+  assert.equal(errors[0].batch.length, 1)
+})
+
+test('reports only the messages still unsent when a resend of failed messages fails', async (t) => {
+  const api = await fakeApi([
+    {
+      status: 200,
+      headers: {},
+      body: { success: true, code: 200, data: { accepted: 1, dropped: [], failed: [{ index: 1, reason: 'Storing failed; retry' }] } }
+    },
+    { status: 500, headers: { 'Retry-After': '0' } }
+  ])
+  t.after(api.close)
+  const { vexo, errors } = client(api.host, { maxRetries: 1 })
+
+  vexo.capture({ distinctId: 'a', event: 'stored' })
+  vexo.capture({ distinctId: 'b', event: 'failed_once' })
+  await vexo.shutdown()
+
+  assert.equal(api.requests.length, 2)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].status, 500)
+  assert.deepEqual(errors[0].batch.map((m) => m.event), ['failed_once'])
 })
 
 test('stops retrying the next batches once one batch used up its retries', async (t) => {

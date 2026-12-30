@@ -51,7 +51,8 @@ process.on('exit', () => {
   }
 })
 
-// The attempts refused since the last call, which then no longer fail the run: for the canary test.
+// For the canary test: the check itself, and the attempts refused since the last call, which then no longer fail the run.
+exports.check = check
 exports.takeRefused = () => {
   const taken = refused
   refused = []

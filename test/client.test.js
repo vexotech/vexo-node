@@ -442,20 +442,24 @@ test('strips whitespace and trailing slashes around the host, in any mix, and do
 })
 
 test('the loopback-only guard refuses a connection to a Vexo host before it is made', async () => {
-  // The canary: without the guard, this would reach production. Each way a test can connect is refused, with the
-  // guard's message, and the attempts are taken so that they don't fail the run.
-  const message = /loopback-only guard: a test tried to connect to api\.vexo\.co; /
+  // The canary. The guard refuses the default host, checked directly: no test sends to it, so a guard that stops
+  // covering a way to connect can't make this test the one that reaches production. Each way a test can connect is
+  // tried with a name that can never resolve (.invalid, RFC 2606), and refused with the guard's message. The attempts
+  // are taken so that they don't fail the run.
+  assert.throws(() => loopbackOnly.check('api.vexo.co'), /loopback-only guard: a test tried to connect to api\.vexo\.co; /)
+  const host = 'vexo-guard-canary.invalid'
+  const message = /loopback-only guard: a test tried to connect to vexo-guard-canary\.invalid; /
   const errors = []
-  const vexo = new Vexo('key', { host: 'https://api.vexo.co', flushInterval: 0, maxRetries: 0, onError: (e) => errors.push(e) })
+  const vexo = new Vexo('key', { host: `https://${host}`, flushInterval: 0, maxRetries: 0, onError: (e) => errors.push(e) })
   vexo.capture({ distinctId: 'u', event: 'a' })
   await vexo.shutdown()
   assert.equal(errors.length, 1)
   assert.match(errors[0].message, message)
-  await assert.rejects(fetch('https://api.vexo.co/v1/batch'), message)
-  assert.throws(() => net.connect(443, 'api.vexo.co'), message)
-  assert.throws(() => net.createConnection({ host: 'api.vexo.co', port: 443 }), message)
-  assert.throws(() => require('node:tls').connect({ host: 'api.vexo.co', port: 443 }), message)
-  assert.equal(loopbackOnly.takeRefused().length, 5)
+  await assert.rejects(fetch(`https://${host}/v1/batch`), message)
+  assert.throws(() => net.connect(443, host), message)
+  assert.throws(() => net.createConnection({ host, port: 443 }), message)
+  assert.throws(() => require('node:tls').connect({ host, port: 443 }), message)
+  assert.equal(loopbackOnly.takeRefused().length, 6)
 })
 
 test('takes the default for a numeric option that is not a number', async (t) => {

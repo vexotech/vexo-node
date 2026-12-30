@@ -37,7 +37,7 @@ class Vexo {
     } catch {
       host = '/'
     }
-    this.host = host ? host.replace(/[\s/]+$/, '') : DEFAULT_HOST // read by callers on main, so it stays
+    this.host = host ? host.replace(/[\s/]+$/, '') : DEFAULT_HOST // public: callers may read it
     this.url = isHttpUrl(this.host) ? `${this.host}/v1/batch` : null // null: send() reports each batch
     this.flushAt = Math.max(1, Math.min(numberOr(options.flushAt, 100), MAX_BATCH_SIZE))
     this.flushInterval = Math.min(numberOr(options.flushInterval, 10000), MAX_DELAY)
@@ -170,12 +170,16 @@ class Vexo {
       try {
         await this.send(batch)
       } catch (thrown) {
-        // fetch() can reject with any value (a wrapped or mocked one, say). A primitive or a frozen object can't carry
-        // the batch, and setting it would throw here, so every later flush would reject: it's wrapped instead.
-        const error = Object.isExtensible(thrown)
-          ? thrown
-          : new Error(`vexo: batch not sent: ${thrownReason(thrown)}`, { cause: thrown })
-        error.batch = batch.map((entry) => entry.message)
+        // fetch() can reject with any value (a wrapped or mocked one, say). One that can't take the batch (a primitive,
+        // a frozen object, a read-only batch) would throw here, and every later flush would reject: it's wrapped.
+        const messages = batch.map((entry) => entry.message)
+        let error = thrown
+        try {
+          error.batch = messages
+        } catch {
+          error = new Error(`vexo: batch not sent: ${thrownReason(thrown)}`, { cause: thrown })
+          error.batch = messages
+        }
         this.notify(error)
       }
     }

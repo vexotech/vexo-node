@@ -556,25 +556,28 @@ test('takes the default for a numeric option that is blank or not a number, and 
   }
 })
 
-test('reports a batch whose fetch() rejects with a value that is not an object, and keeps sending', async (t) => {
-  // A wrapped or mocked fetch() can reject with a string: it can't carry the batch, so it's wrapped.
-  const api = await fakeApi()
-  t.after(api.close)
+test('reports a batch whose fetch() rejects with a value that cannot take the batch, and keeps sending', async (t) => {
+  // A wrapped or mocked fetch() can reject with a string, or an object whose batch is read-only: it's wrapped.
   const realFetch = globalThis.fetch
   t.after(() => { globalThis.fetch = realFetch })
-  const errors = []
-  const vexo = new Vexo('key', { host: api.host, flushInterval: 0, maxRetries: 0, onError: (error) => errors.push(error) })
+  const readOnly = { message: 'read-only', get batch () { return [] } }
+  for (const [thrown, message] of [['network down', 'network down'], [readOnly, 'read-only']]) {
+    const api = await fakeApi()
+    t.after(api.close)
+    const errors = []
+    const vexo = new Vexo('key', { host: api.host, flushInterval: 0, maxRetries: 0, onError: (error) => errors.push(error) })
 
-  globalThis.fetch = async () => { throw 'network down' }
-  vexo.capture({ distinctId: 'u', event: 'a' })
-  await vexo.flush()
-  globalThis.fetch = realFetch
-  vexo.capture({ distinctId: 'u', event: 'b' })
-  await vexo.shutdown()
+    globalThis.fetch = async () => { throw thrown }
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    await vexo.flush()
+    globalThis.fetch = realFetch
+    vexo.capture({ distinctId: 'u', event: 'b' })
+    await vexo.shutdown()
 
-  assert.deepEqual(errors.map((error) => [error.message, error.cause, error.batch.map((m) => m.event)]),
-    [['vexo: batch not sent: network down', 'network down', ['a']]])
-  assert.deepEqual(api.requests.map((request) => request.body.batch[0].event), ['b'])
+    assert.deepEqual(errors.map((error) => [error.message, error.cause, error.batch.map((m) => m.event)]),
+      [[`vexo: batch not sent: ${message}`, thrown, ['a']]], message)
+    assert.deepEqual(api.requests.map((request) => request.body.batch[0].event), ['b'], message)
+  }
 })
 
 test('the ES module entry exports the same client as the CommonJS build', async () => {

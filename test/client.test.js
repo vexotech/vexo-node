@@ -886,9 +886,9 @@ test('sends again only the messages the server reports as failed', async (t) => 
 })
 
 test('reports a failed entry that names no message of the batch at once', async (t) => {
-  // A failed entry that names no message of the batch (an index past it, one that isn't an integer, or none; an
-  // entry that isn't an object, or a list that isn't an array, is read as far as it goes) can't be resent, so it's
-  // reported at once; the entries that name a message are resent as before.
+  // A failed entry that names no message of the batch (an index past it, one that isn't an integer, or none, or an
+  // entry that isn't an object) can't be resent, so it's reported at once; the entries that name a message are resent
+  // as before. A dropped or failed list that isn't an array counts as nothing dropped or failed (SPEC W6).
   const cases = [
     ['no entry names a message', [{ index: 7, reason: 'gone' }, { reason: 'no index' }], 1,
       ['a', 'b'], [['vexo: the server could not store 2 message(s): gone', [['gone', undefined], ['no index', undefined]]]]],
@@ -904,10 +904,11 @@ test('reports a failed entry that names no message of the batch at once', async 
       ['a', 'b', 'b'], [['vexo: the server could not store 1 message(s): gone', [['gone', undefined]]]]],
     ['an entry that is not an object', [null, { index: 1, reason: 'retry' }], 1,
       ['a', 'b', 'b'], [['vexo: the server could not store 1 message(s): undefined', [[undefined, undefined]]]]],
-    ['a list that is not an array', { index: 0, reason: 'retry' }, 1, ['a', 'b'], []]
+    ['a list that is not an array', { index: 0, reason: 'retry' }, 1, ['a', 'b'], []],
+    ['a dropped list that is not an array', [], 1, ['a', 'b'], [], 'gone']
   ]
-  for (const [name, failed, maxRetries, events, reports] of cases) {
-    const api = await fakeApi([{ status: 200, headers: {}, body: { success: true, code: 200, data: { accepted: 0, dropped: [], failed } } }])
+  for (const [name, failed, maxRetries, events, reports, dropped = []] of cases) {
+    const api = await fakeApi([{ status: 200, headers: {}, body: { success: true, code: 200, data: { accepted: 0, dropped, failed } } }])
     t.after(api.close)
     const { vexo, errors } = client(api.host, { flushAt: 2, maxRetries })
 

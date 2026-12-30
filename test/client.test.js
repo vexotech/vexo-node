@@ -428,13 +428,14 @@ test('sends to an https host, the default one included', async (t) => {
   globalThis.fetch = async (url) => { urls.push(url); return new Response('{"success":true}', { status: 200 }) }
   t.after(() => { globalThis.fetch = realFetch })
   const errors = []
-  for (const options of [{}, { host: 'https://example.test/' }]) {
+  // ' \n': a host that's empty once trimmed, as a VEXO_HOST= line in a .env file leaves it, is the default host.
+  for (const options of [{}, { host: 'https://example.test/' }, { host: ' \n' }]) {
     const vexo = new Vexo('key', { ...options, flushInterval: 0, onError: (error) => errors.push(error) })
     vexo.capture({ distinctId: 'u', event: 'a' })
     await vexo.shutdown()
   }
 
-  assert.deepEqual(urls, ['https://api.vexo.co/v1/batch', 'https://example.test/v1/batch'])
+  assert.deepEqual(urls, ['https://api.vexo.co/v1/batch', 'https://example.test/v1/batch', 'https://api.vexo.co/v1/batch'])
   assert.deepEqual(errors, [])
 })
 
@@ -555,19 +556,25 @@ test('takes the default for a numeric option that is blank or not a number, and 
   }
 })
 
-test('takes a host that is empty once trimmed as the default host', async (t) => {
-  // An unset VEXO_HOST= line in a .env file, say. fetch() is stubbed: nothing leaves the process.
+test('reports a batch whose fetch() rejects with a value that is not an object, and keeps sending', async (t) => {
+  // A wrapped or mocked fetch() can reject with a string: it can't carry the batch, so it's wrapped.
+  const api = await fakeApi()
+  t.after(api.close)
   const realFetch = globalThis.fetch
-  const urls = []
-  globalThis.fetch = async (url) => { urls.push(url); return new Response('{"success":true}', { status: 200 }) }
   t.after(() => { globalThis.fetch = realFetch })
   const errors = []
-  const vexo = new Vexo('key', { host: ' \n', flushInterval: 0, onError: (error) => errors.push(error) })
+  const vexo = new Vexo('key', { host: api.host, flushInterval: 0, maxRetries: 0, onError: (error) => errors.push(error) })
+
+  globalThis.fetch = async () => { throw 'network down' }
   vexo.capture({ distinctId: 'u', event: 'a' })
+  await vexo.flush()
+  globalThis.fetch = realFetch
+  vexo.capture({ distinctId: 'u', event: 'b' })
   await vexo.shutdown()
 
-  assert.deepEqual(urls, ['https://api.vexo.co/v1/batch'])
-  assert.deepEqual(errors, [])
+  assert.deepEqual(errors.map((error) => [error.message, error.cause, error.batch.map((m) => m.event)]),
+    [['vexo: batch not sent: network down', 'network down', ['a']]])
+  assert.deepEqual(api.requests.map((request) => request.body.batch[0].event), ['b'])
 })
 
 test('the ES module entry exports the same client as the CommonJS build', async () => {

@@ -101,12 +101,12 @@ test('reports a 2xx whose body is not the API\'s, once, without changing the cir
   // A proxy's or a web server's page may have passed the batch on: it's reported, not retried, and the circuit is left
   // as it is (SPEC C27). The API's every answer is a JSON object with a success key.
   const message = 'vexo: batch sent, but the HTTP 200 response isn\'t the Vexo API\'s; check the host setting'
-  for (const raw of ['<html>ok</html>', '[]', 'null', '{"data":{}}', Buffer.from([0xff])]) {
+  for (const raw of ['<html>ok</html>', '[]', 'null', '"OK"', '{"data":{}}', Buffer.from([0xff])]) {
     const retry = { status: 500, headers: { 'Retry-After': '0' } }
     const page = { status: 200, raw }
-    const api = await fakeApi([page, retry, retry, page, retry, { status: 204, raw: '' }])
+    const api = await fakeApi([page, retry, retry, page, retry, { status: 204, raw: '' }, retry, retry])
     const { vexo, errors } = client(api.host, { maxRetries: 1 })
-    for (const event of ['page', 'next', 'again', 'last', 'empty']) {
+    for (const event of ['page', 'next', 'again', 'last', 'empty', 'after']) {
       vexo.capture({ distinctId: 'u', event })
       await vexo.flush()
     }
@@ -114,10 +114,11 @@ test('reports a 2xx whose body is not the API\'s, once, without changing the cir
     await api.close()
 
     // The page isn't retried. It doesn't open the circuit: "next" still gets its retry, and uses it up. Nor does it
-    // close the circuit "next" opened: "last" gets a single attempt. A 204 counts as delivered.
+    // close the circuit "next" opened: "last" gets a single attempt. A 204 counts as delivered and closes the
+    // circuit: "after" gets its retry again.
     assert.deepEqual(api.requests.map((request) => request.body.batch[0].event),
-      ['page', 'next', 'next', 'again', 'last', 'empty'], String(raw))
-    assert.deepEqual(errors.map((error) => error.status), [200, 500, 200, 500], String(raw))
+      ['page', 'next', 'next', 'again', 'last', 'empty', 'after', 'after'], String(raw))
+    assert.deepEqual(errors.map((error) => error.status), [200, 500, 200, 500, 500], String(raw))
     assert.deepEqual([errors[0].message, errors[2].message, errors[0].batch.length], [message, message, 1])
   }
 })
@@ -273,9 +274,10 @@ test('reports each batch at once, without a request, when the host is not an htt
   globalThis.fetch = async () => { requests++; throw new TypeError('fetch failed') }
   t.after(() => { globalThis.fetch = realFetch })
   // data: is answered with 200 by fetch() itself, so each batch counted as delivered. A host of only slashes isn't
-  // empty, so it isn't the default host either.
+  // empty, so it isn't the default host either. Nor is one with no string form, which made the constructor throw.
   for (const host of ['api.vexo.co', 'localhost:8080', 'ftp://127.0.0.1:9', 'data:,', 'https://', '/', ' / ',
-    'http://127.0.0.1:99999', 'http://user:secret@127.0.0.1:9', 'http://user@127.0.0.1:9', 'http://:secret@127.0.0.1:9']) {
+    'http://127.0.0.1:99999', 'http://user:secret@127.0.0.1:9', 'http://user@127.0.0.1:9', 'http://:secret@127.0.0.1:9',
+    Object.create(null), { toString () { throw new Error('no string form') } }]) {
     const errors = []
     const vexo = new Vexo('key', { host, flushInterval: 0, maxRetries: 1, onError: (error) => errors.push(error) })
     for (const event of ['a', 'b']) {
@@ -336,6 +338,16 @@ test('keeps sending, and capture() still returns, when onError throws', async (t
     threw('vexo: batch rejected with HTTP 400: {"success":false,"message":"bad batch"}')
   ])
   assert.ok(logged.every(([, error]) => error.stack))
+})
+
+test('capture() still returns when onError throws and writing that to the console throws too', async (t) => {
+  // A thrown value whose inspection throws, say: console.error() throws in its turn, and nothing more can be done.
+  t.mock.method(console, 'error', () => { throw new Error('inspect threw') })
+  const vexo = new Vexo('test-key', { host: 'http://127.0.0.1:9', maxQueueSize: 0, onError: throwingOnError })
+
+  vexo.capture({ distinctId: 'u', event: 'full' }) // reported from capture() itself
+
+  await vexo.shutdown()
 })
 
 test('sends failed messages again, and capture() still returns, when onError throws', async (t) => {
@@ -456,11 +468,29 @@ test('the loopback-only guard refuses a connection to a Vexo host before it is m
   await vexo.shutdown()
   assert.equal(errors.length, 1)
   assert.match(errors[0].message, message)
-  await assert.rejects(fetch(`https://${host}/v1/batch`), message)
-  assert.throws(() => net.connect(443, host), message)
-  assert.throws(() => net.createConnection({ host, port: 443 }), message)
-  assert.throws(() => require('node:tls').connect({ host, port: 443 }), message)
-  assert.equal(loopbackOnly.takeRefused().length, 6)
+  assert.equal(loopbackOnly.takeRefused().length, 2) // api.vexo.co, then the client's batch
+  const tls = require('node:tls')
+  const attempts = {
+    'fetch()': () => fetch(`https://${host}/v1/batch`),
+    'net.connect': () => net.connect(443, host),
+    'net.connect with a port string': () => net.connect(' 443', host),
+    'net.createConnection': () => net.createConnection({ host, port: 443 }),
+    'new net.Socket().connect': () => new net.Socket().connect(443, host),
+    'tls.connect': () => tls.connect({ host, port: 443 }),
+    'tls.connect with a port and options': () => tls.connect(443, { host }),
+    'http.get': () => http.get(`http://${host}/`),
+    'https.get': () => require('node:https').get(`https://${host}/`)
+  }
+  for (const [name, attempt] of Object.entries(attempts)) {
+    try {
+      const outcome = attempt()
+      outcome?.on?.('error', () => {})
+      await outcome?.catch?.(() => {})
+    } catch {}
+    const refused = loopbackOnly.takeRefused()
+    assert.equal(refused.length, 1, name)
+    assert.match(refused[0].message, message, name)
+  }
 })
 
 test('the loopback-only guard fails the run when a refusal is left', () => {
@@ -470,6 +500,22 @@ test('the loopback-only guard fails the run when a refusal is left', () => {
     { encoding: 'utf8', timeout: 30000 })
   assert.equal(child.status, 1, child.stderr)
   assert.match(child.stderr, /loopback-only guard: a test tried to connect to vexo-guard-canary\.invalid; /)
+})
+
+test('the loopback-only guard refuses a host behind a proxy from the environment', () => {
+  // With NODE_USE_ENV_PROXY (Node 24), node:http and fetch() send through HTTP_PROXY, and a socket would see only the
+  // proxy (a closed local port here): node:http's proxy is off, and fetch() checks its URL. Node before 24 has no such
+  // proxy, so both are refused at the socket.
+  for (const script of ["require('node:http').get('http://vexo-guard-canary.invalid/').on('error', () => {})",
+    "fetch('http://vexo-guard-canary.invalid/').catch(() => {})"]) {
+    const child = spawnSync(process.execPath, ['--require', require.resolve('./loopback-only'), '-e', script], {
+      encoding: 'utf8',
+      timeout: 30000,
+      env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://127.0.0.1:9', NO_PROXY: '' }
+    })
+    assert.equal(child.status, 1, script + '\n' + child.stderr)
+    assert.match(child.stderr, /loopback-only guard: a test tried to connect to vexo-guard-canary\.invalid; /, script)
+  }
 })
 
 test('takes the default for a numeric option that is not a number', async (t) => {

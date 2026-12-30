@@ -26,8 +26,14 @@ export class Vexo {
     this.apiKey = apiKey
     // A host that's empty or only whitespace selects the default. Any other loses whitespace and slashes at its end, in
     // any mix, as a .env file can leave them, which would land in the request's path; one of only slashes isn't a URL
-    // (SPEC W3). String(): a URL object, or another value with a string form, works.
-    const host = String(options.host || '').trim()
+    // (SPEC W3). String(): a URL object, or another value with a string form, works; one with none (or whose toString
+    // throws) isn't a URL either, so it's taken as a host of only a slash: each batch is reported.
+    let host
+    try {
+      host = String(options.host || '').trim()
+    } catch {
+      host = '/'
+    }
     this.host = host ? host.replace(/[\s/]+$/, '') : DEFAULT_HOST
     this.url = isHttpUrl(this.host) ? `${this.host}/v1/batch` : null // null: send() reports each batch
     this.flushAt = Math.max(1, Math.min(numberOr(options.flushAt, 100), MAX_BATCH_SIZE))
@@ -300,8 +306,11 @@ export class Vexo {
   // send chain, which would stop every later flush and, unhandled, end the process; nor may an async one's
   // rejection go unhandled: either is written to the console, with the report it was handling, which is lost otherwise.
   notify (error) {
-    const written = (callbackError) =>
-      console.error('[vexo] onError threw:', callbackError, 'while reporting:', error.message)
+    const written = (callbackError) => {
+      try {
+        console.error('[vexo] onError threw:', callbackError, 'while reporting:', error.message)
+      } catch {} // a thrown value whose inspection throws too: nothing more can be done
+    }
     try {
       Promise.resolve(this.onError(error)).catch(written)
     } catch (callbackError) {

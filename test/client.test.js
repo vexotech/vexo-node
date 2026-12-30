@@ -508,11 +508,12 @@ test('the loopback-only guard refuses a host behind a proxy from the environment
   // proxy (a closed local port here): node:http's proxy is off, and fetch() checks its URL. Node before 24 has no such
   // proxy, so both are refused at the socket.
   for (const script of ["require('node:http').get('http://vexo-guard-canary.invalid/').on('error', () => {})",
+    "require('node:https').get('https://vexo-guard-canary.invalid/').on('error', () => {})",
     "fetch('http://vexo-guard-canary.invalid/').catch(() => {})"]) {
     const child = spawnSync(process.execPath, ['--require', require.resolve('./loopback-only'), '-e', script], {
       encoding: 'utf8',
       timeout: 30000,
-      env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://127.0.0.1:9', NO_PROXY: '' }
+      env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '' }
     })
     assert.equal(child.status, 1, script + '\n' + child.stderr)
     assert.match(child.stderr, /loopback-only guard: a test tried to connect to vexo-guard-canary\.invalid; /, script)
@@ -553,6 +554,23 @@ test('takes the default for a numeric option that is blank or not a number, and 
     const vexo = new Vexo('key', { host, flushInterval: value, timeout: value, shutdownTimeout: value })
     assert.deepEqual([vexo.flushInterval, vexo.timeout, vexo.shutdownTimeout], [2 ** 31 - 1, 2 ** 31 - 1, 2 ** 31 - 1])
     vexo.shutdown()
+  }
+})
+
+test('names what reading a 2xx body rejected with, whatever it is', async (t) => {
+  // A wrapped or mocked Response's text() can reject with any value. fetch() is stubbed: nothing leaves the process.
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+  for (const reason of [undefined, null, 'stream reset', new Error('stream reset')]) {
+    globalThis.fetch = async () => ({ ok: true, status: 200, headers: new Headers(), text: async () => { throw reason } })
+    const errors = []
+    const vexo = new Vexo('key', { host: 'https://example.test', flushInterval: 0, maxRetries: 0, onError: (error) => errors.push(error) })
+    vexo.capture({ distinctId: 'u', event: 'a' })
+    await vexo.shutdown()
+
+    const named = reason instanceof Error ? reason.message : String(reason)
+    assert.deepEqual(errors.map((error) => [error.message, error.cause]),
+      [[`vexo: batch sent, but its HTTP 200 response couldn't be read: ${named}`, reason]])
   }
 })
 

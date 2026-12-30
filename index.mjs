@@ -293,7 +293,7 @@ export class Vexo {
         text = await response.text()
       } catch (error) {
         if (response.ok) {
-          throw new Error(`vexo: batch sent, but its HTTP ${response.status} response couldn't be read: ${error.message}`, { cause: error })
+          throw new Error(`vexo: batch sent, but its HTTP ${response.status} response couldn't be read: ${thrownReason(error)}`, { cause: error })
         }
       }
       return { ok: response.ok, status: response.status, headers: response.headers, text }
@@ -438,9 +438,10 @@ function parseJson (text) {
   }
 }
 
-// A numeric option, or `fallback` when it's missing, blank, or not a number. Number() of an unset environment variable is
-// NaN, which makes every comparison false, so flush() would send empty batches, and a failing batch be retried, without
-// end; Number() of an empty one is 0, which would drop every capture as over the queue.
+// A numeric option, or `fallback` when it's missing, blank, or not a number: a raw environment value that's unset
+// (undefined) or blank ('') takes the default, as does NaN (Number() of an unset one). NaN makes every comparison
+// false, so flush() would send empty batches, and a failing batch be retried, without end; Number('') is 0, which
+// would drop every capture as over the queue.
 function numberOr (value, fallback) {
   const number = typeof value === 'string' && value.trim() === '' ? NaN : Number(value ?? fallback)
   return Number.isNaN(number) ? fallback : number

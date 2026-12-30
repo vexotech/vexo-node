@@ -237,12 +237,15 @@ export class Vexo {
         // A data that isn't an object counts as nothing dropped or failed (SPEC W6).
         const result = envelope?.data && typeof envelope.data === 'object' ? envelope.data : {}
         this.report(batch, result.dropped, 'the server dropped')
-        const failed = (result.failed || []).map(({ index }) => batch[index]).filter(Boolean)
-        if (failed.length === 0) {
+        const results = result.failed || []
+        if (attempt >= maxRetries || this.deadlinePassed()) {
+          this.report(batch, results, 'the server could not store')
           return
         }
-        if (attempt >= maxRetries || this.deadlinePassed()) {
-          this.report(batch, result.failed, 'the server could not store')
+        // An entry that names no message of the batch can't be resent, so it's reported now.
+        this.report(batch, results.filter(({ index }) => !batch[index]), 'the server could not store')
+        const failed = results.map(({ index }) => batch[index]).filter(Boolean)
+        if (failed.length === 0) {
           return
         }
         // In place, so that a batch that fails later is reported with only the messages the API didn't confirm.

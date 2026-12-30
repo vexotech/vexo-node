@@ -3,6 +3,7 @@
 const loopbackOnly = require('./loopback-only') // first: no test may connect beyond this machine
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
+const { spawnSync } = require('node:child_process')
 const http = require('node:http')
 const net = require('node:net')
 const vm = require('node:vm')
@@ -460,6 +461,15 @@ test('the loopback-only guard refuses a connection to a Vexo host before it is m
   assert.throws(() => net.createConnection({ host, port: 443 }), message)
   assert.throws(() => require('node:tls').connect({ host, port: 443 }), message)
   assert.equal(loopbackOnly.takeRefused().length, 6)
+})
+
+test('the loopback-only guard fails the run when a refusal is left', () => {
+  // A refusal that no test takes fails the process, even when the code that tried caught the error.
+  const script = "try { require('node:net').connect(443, 'vexo-guard-canary.invalid') } catch {}"
+  const child = spawnSync(process.execPath, ['--require', require.resolve('./loopback-only'), '-e', script],
+    { encoding: 'utf8', timeout: 30000 })
+  assert.equal(child.status, 1, child.stderr)
+  assert.match(child.stderr, /loopback-only guard: a test tried to connect to vexo-guard-canary\.invalid; /)
 })
 
 test('takes the default for a numeric option that is not a number', async (t) => {

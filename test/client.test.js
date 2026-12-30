@@ -545,7 +545,7 @@ test('takes the default for a numeric option that is blank or not a number, and 
   const host = 'http://127.0.0.1:9'
   const options = (value) => Object.fromEntries(Object.keys(defaults).map((name) => [name, value]))
   const values = (vexo) => Object.fromEntries(Object.keys(defaults).map((name) => [name, vexo[name]]))
-  for (const value of [NaN, '', ' \n', 'x']) {
+  for (const value of [NaN, null, undefined, '', ' \n', 'x']) {
     const vexo = new Vexo('key', { host, ...options(value) })
     assert.deepEqual(values(vexo), defaults, JSON.stringify(value))
     vexo.shutdown()

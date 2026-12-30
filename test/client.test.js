@@ -432,14 +432,14 @@ test('strips whitespace and trailing slashes around the host, in any mix, and do
   const api = await fakeApi()
   t.after(api.close)
   // new URL(): a host that isn't a string, which the constructor passes to String().
-  for (const host of [` ${api.host}/ \n`, `${api.host} /`, `\uFEFF${api.host}`, new URL(api.host)]) {
+  for (const host of [` ${api.host}/ \n`, `${api.host} /`, `${api.host}/\r/`, `\uFEFF${api.host}`, new URL(api.host)]) {
     const { vexo, errors } = client(host)
     vexo.capture({ distinctId: 'u', event: 'a' })
     await vexo.shutdown()
     assert.deepEqual(errors, [], String(host))
   }
 
-  assert.deepEqual(api.requests.map((request) => request.url), ['/v1/batch', '/v1/batch', '/v1/batch', '/v1/batch'])
+  assert.deepEqual(api.requests.map((request) => request.url), Array(5).fill('/v1/batch'))
 })
 
 test('the loopback-only guard refuses a connection to a Vexo host before it is made', async () => {
